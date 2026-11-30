@@ -553,6 +553,8 @@ jobs:
           git cherry-pick 28a0a9de73e1124487ffc1924156e2669413c1cc  # incusd/instance/lxc: Reject line breaks in LXC config values
           git cherry-pick 9132bf9a23fd7bd9ec34b936160d6d6a1e279c9d  # incusd/instance/lxc: Keep instance and image environment out of the start helper
           git cherry-pick 840fd7d249b22e6d99e285b119185fab640bd394  # incusd: Bind guest API connections to the peer's pidfd
+          git cherry-pick 3c34d109c97ed5004d809bf7604fd70105c17d86  # incusd/device/gpu: Allow the NVIDIA runtime devices on physical GPUs
+          git cherry-pick be7cb1fd1eacfa381ab3a277707b6cc6e505410c  # incusd/device/gpu: Allow the NVIDIA runtime devices on MIG GPUs
 
           go build -o "/opt/incus/bin/fuidshift" github.com/lxc/incus/v6/cmd/fuidshift
           go build -o "/opt/incus/bin/incus" github.com/lxc/incus/v6/cmd/incus
