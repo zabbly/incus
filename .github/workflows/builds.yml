@@ -334,6 +334,64 @@ jobs:
 
           cd /build/incus
 
+          git cherry-pick bedc2654c6d5d83cd4321ebc2e7c0b74afb81cfd  # incusd/storage/zfs: Refuse to populate a pool never used by Incus
+          git cherry-pick d5906eadc2104fd9e3a75883fd74988fb7cafb3b  # tests: Check that recovery refuses an unused ZFS dataset
+          git cherry-pick e4ba92d9d480ad752a8f6c672e00a14196f843ef  # Translated using Weblate (Portuguese)
+          git cherry-pick 1fe57255302848edeb839df1beb4aac8fdda102c  # incusd/forkfile: Allow opening directories
+          git cherry-pick 0781e7733d9fdaf61244722dc30158328b48e5c4  # incusd/networks: Don't take the create lock for cluster notifications
+          git cherry-pick 15d751fefdb6183217fce2a1dd16160e823dfbf7  # incusd/storage_pools: Don't take the create lock for cluster notifications
+          git cherry-pick bd930e3f84ec72a8989f95c8c449a6da8831a6c4  # incusd/seccomp: Fix fstype guard in mount handler
+          git cherry-pick 5e6347a341fe6813565f7914866a13b17747ddc1  # incusd/instance: Fix zero snapshot dates on migration
+          git cherry-pick d2d840b81c177fbc6988527820e168f65464ddcc  # incusd/instance/drivers: Treat pre-epoch snapshot expiry as unset
+          git cherry-pick b44f4adf01c53bbe59f895ca78700193c0a9431a  # incusd/storage/ceph: Bump rbd info timeout to 30s
+          git cherry-pick eb23ccf58e8d406f735b91b93a1b77c3f03ba908  # incusd: Only reset the NVRAM when security.secureboot is overridden
+          git cherry-pick 6605c734391806bb964c28992dc6286785e35545  # incusd: Fix migration state connection error messages
+          git cherry-pick 3ef37b33c18ade96dc9353a70b4bb0c3a0f456ca  # incusd/instance/qemu: Give the migration state connections their own timeout
+          git cherry-pick 2f08256f03397bcf6a27a771b50b5d7f61a0e316  # incusd/endpoints: Fix pprof old address lookup
+          git cherry-pick a89c38ab7a3577e26e3a23485fd673633618b18a  # incusd/endpoints: Don't revert to an unset address
+          git cherry-pick 3b4b70db549c30cef88ef99c36cf3308636175ec  # incusd: Don't fail startup on metrics, storage buckets or debug listener errors
+          git cherry-pick 6bf1eaa0d5588ef85e28613027bd9d2074babff6  # incusd/endpoints: Don't serve the cluster and debug listeners twice
+          git cherry-pick 9a09c776ab70dd98235739fc4750bdec23620b8c  # incusd/endpoints: Cancel the listener retry when the address changes
+          git cherry-pick 419035cea171ded8005c411e6f2fbda66a403298  # incus/webui: Keep the auth token when redirecting to /ui/
+          git cherry-pick e007c9f188f674e0ecb5a3b06ce7eb490a084703  # incus: Support unix socket paths as NBD address
+          git cherry-pick 44b16fcb1254920d22154a5469d554af4866f725  # incus: Share the NBD proxy logic
+          git cherry-pick 8a48346503f153bca7890cb6e061366cd315ac29  # i18n: Update translation templates
+          git cherry-pick 053b2fe3819c580fb428453619c1ae7c67de7f8d  # incusd/device/gpu: Allow the NVIDIA runtime devices on physical GPUs
+          git cherry-pick 8cd947612b71d71e7997174ec7f27a4c30d1b35e  # incusd/device/gpu: Allow the NVIDIA runtime devices on MIG GPUs
+          git cherry-pick ac7e227be55b120fefabedff8f4b0ba7cc668625  # incusd/storage/zfs: Fix volume deactivation during daemon shutdown
+          git cherry-pick 96af726cf3ead968066c8df2ef1fa2dd6089c5b4  # incusd/instances: Don't report a forced stop when the instance shut down
+          git cherry-pick ab19b4dbe6f85eea08fed062238df8e25d8394b2  # incusd: Don't authenticate a request twice
+          git cherry-pick 95c01c9e05aa052a1d61b387ab4c7ec662aff64b  # incusd/auth/oidc: Trust the at+jwt type over at_hash
+          git cherry-pick 2c1597864f02e25b90702250f58b53cae3bb0cbb  # incusd/project: Skip the target restriction check for internal callers
+          git cherry-pick a3d1f4df99f3eb9b9a12d1d9bf7643a5e46c70b1  # incusd: Add forkfreeze
+          git cherry-pick fe5a2ced543a8e7cfcc462253bc4b8c07b30aef7  # incusd/storage: Hold filesystem freezes through forkfreeze
+          git cherry-pick e931118a62c854edb5574e74e2d0dc469542a2c9  # client: Bound the TLS handshake
+          git cherry-pick 5a80a9b5f83d46a8aada24bd405d7123e967847c  # incusd/operations: Read status and error under the lock
+          git cherry-pick e7bfe544496f1e50dd6f43b36396dd44de0ecd0d  # incusd/device/disk: Remove dependent volume snapshots on failed add
+          git cherry-pick 3c94e371ccb4aff71cb8444b4a99e22527051ab4  # incusd/apparmor: Allow custom volumes for VMs when stacked
+          git cherry-pick bb8cab896c1066ddb9490e70934f5d067dde8ea7  # incusd/instance/lxc: Add RedirectDiskWrites
+          git cherry-pick 94c208ef3be9ffc449c38c756339de0ad2fc96a7  # incusd/instance/qemu: Add RedirectDiskWrites
+          git cherry-pick e10bf422c079c3c79fd7a01ad72a5f5d19a1a939  # incusd/instance: Add RedirectDiskWrites
+          git cherry-pick fdb36a3b6f865577a1583982e0256e9ac814441a  # incusd/storage: Snapshot running VMs without pausing them
+          git cherry-pick 7ab38ac2598d0434f8d25d6af59d38d453d0df2b  # Translated using Weblate (Portuguese)
+          git cherry-pick 19f72b838c742fb1fba91ccb72b0c88e93ef47b1  # build(deps): bump KineticCafe/actions-dco from 4.0.0 to 4.0.1
+          git cherry-pick 5057fb1cfd349be6e7913467ab6c350f662e1039  # incusd/instance/qemu: Merge left over migration snapshots at startup
+          git cherry-pick 5e794c9bf65b8d70e3a3755c0a9170ffd7a9f877  # incusd/instance/qemu: Cancel left over migrations at startup
+          git cherry-pick cc1f564d0bfd5c0b631887c4704e15021f0f4e5f  # incusd/instance/qemu: Stop left over NBD servers at startup
+          git cherry-pick d06393d9f5f23e59fdc84dd80292ebc18732e24b  # incusd/instance/qemu: Merge left over snapshots in the background
+          git cherry-pick be6c67aaa2b94f988e480252857d3272dd84897a  # tests: Make the guest API test images distinct
+          git cherry-pick 43b1554e9c4aa1c8744272285add469b4ec078ff  # incusd/instances: Don't import the host interface names
+          git cherry-pick e7c791206c11eecfab5d41cc6358565942d6d55e  # incusd/device/nic_macvlan: Replace interface left over from unclean stop
+          git cherry-pick b4a3b1b5aa78a5bb827cb220424c4843e7435b1f  # incusd/device/nic_macvlan: Remove interface left over from unclean stop on delete
+          git cherry-pick 1b0c770bb5461150351485be6fd8670001c0954b  # incusd/device: Add removeStaleHostInterface
+          git cherry-pick 5f719f049d7464bc9e68de490cd054b956a1a8b9  # incusd/device/nic_bridged: Remove interface left over from unclean stop on delete
+          git cherry-pick e2fbba4cd1a3440c99f9e91c25645a3528d002df  # incusd/device/nic_ovn: Remove interface left over from unclean stop on delete
+          git cherry-pick 11b386debcfad31833f969d5e1afc635394363b1  # incusd/device/nic_p2p: Remove interface left over from unclean stop on delete
+          git cherry-pick c316145574b265dcd50e578c015ab76cb696de08  # incusd/device/nic_routed: Remove interface left over from unclean stop on delete
+          git cherry-pick 79ca51f53976ec793c71dfc67f74ecaf3052752e  # incusd/instance/qemu: Record device addresses through one helper
+          git cherry-pick ca4014fa4a5c17efd98f913c27b891efd5c7e239  # incusd/instance/qemu: Keep disks on their SCSI ids across stateful starts
+          git cherry-pick e03601ba96f496cdf5ec9c6ef6495184307ce7c3  # tests: Live migrate VMs after SCSI disk hotplug and unplug
+
           go build -o "/opt/incus/bin/fuidshift" github.com/lxc/incus/v7/cmd/fuidshift
           go build -o "/opt/incus/bin/incus" github.com/lxc/incus/v7/cmd/incus
           go build -o "/opt/incus/bin/incus-benchmark" github.com/lxc/incus/v7/cmd/incus-benchmark
