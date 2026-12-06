@@ -391,6 +391,77 @@ jobs:
           git cherry-pick 79ca51f53976ec793c71dfc67f74ecaf3052752e  # incusd/instance/qemu: Record device addresses through one helper
           git cherry-pick ca4014fa4a5c17efd98f913c27b891efd5c7e239  # incusd/instance/qemu: Keep disks on their SCSI ids across stateful starts
           git cherry-pick e03601ba96f496cdf5ec9c6ef6495184307ce7c3  # tests: Live migrate VMs after SCSI disk hotplug and unplug
+          git cherry-pick 023633d47daa1a8fa23017509206a30dc5317648  # incusd/storage/drivers: Add GetVolumeDiskSize to more drivers
+          git cherry-pick 9addfe148d454f876eb64860267b5df7c1a50462  # incusd/storage: Report the actual size of block volumes
+          git cherry-pick 20738759bd228ab59a03388f73429de878243bbe  # github: Install the dependencies of the security tests
+          git cherry-pick d51a4d46e595b5f96d5d167712e37b04a4cb04cd  # tests: Add the security test helpers
+          git cherry-pick 2852babb3a9809e601c3319c8e2f1ac5dfd695e7  # tests: Extend the security regression tests
+          git cherry-pick f30c5c6f7a0c9aa9d6d7d5cf1eac5232435f88ed  # tests: Run the new security regression tests
+          git cherry-pick 61a04496b1e0f03f20c6fc870fef8e72dc488237  # incusd/storage/drivers: Add read-only mount of filesystem volumes
+          git cherry-pick 3eec3b468b9a769828b20ba9f69d246e2fb37d93  # incusd/storage: Add MountInstanceReadOnly
+          git cherry-pick 0b1364b5fdff2932eec675e2463a66c1a8fa6630  # incusd/mirror: Add Hold and Release
+          git cherry-pick 2f9ed2105d26aab512bf468f8f26513b48e73508  # incusd/device/disk: Keep the existing ISO on live migration targets
+          git cherry-pick f993a2b295773e861272b10edd8fd6e3d7714f76  # incusd/instance/qemu: Keep the config volume read-only on the target until hand-over
+          git cherry-pick 11d7c8afe5494d2846ef90b5de7398a3f24bf7ab  # incusd/storage/linstor: Wait for the device to show up
+          git cherry-pick 4c5ac33b8c865d544f641ba0f2c5664bb7e4e727  # incusd/db/cluster: Add GetProfilesByID
+          git cherry-pick 61f680aab4320f8cbf86acb8391cf8cb4aa2205f  # incusd/db: Only load the profiles used by the instances
+          git cherry-pick dfa4a2fcb5bb6ea43a908c927fa596f14c896aa0  # incusd/db/cluster: Add GetInstancesByID
+          git cherry-pick 1345c3301f8637581e20670a2703055b8fef83d0  # incusd/db: Add InstanceListByID and GetLocalInstanceIDsWithConfig
+          git cherry-pick 090d27ed29c2fe2781b1027c69950a16e55b46f5  # incusd/instance: Only load instances with a snapshot schedule
+          git cherry-pick fee7e962875d5e79bd6f57c3199592f37b4591a7  # incusd/instances: Don't load instances for basic filters
+          git cherry-pick 0ca411745be9d92caeab05b3fdd34697452366f8  # incusd/db: Stop using the storage_volumes_all view
+          git cherry-pick 4c400127b387f3e76e48cca5e876c049eb663e43  # incusd/db: Load the config of all volumes of a pool at once
+          git cherry-pick dbfb58b9ea0c1c68f6c47ae463b1f3631a92fec8  # incusd/storage/linstor: Poll faster for clone and sync completion
+          git cherry-pick 4325bec13d8c6d806d81ec202ab036aa5d4a9fc8  # incusd/storage/linstor: Delay the diskless resource detach
+          git cherry-pick bda1056975fc11cc9e4cfee2869059f5195b71ea  # incusd/daemon: Flush delayed LINSTOR detaches on stop
+          git cherry-pick 1d677b6ef173552365ed84dfbe9b7337dd5fbfeb  # incusd/locking: Add List
+          git cherry-pick 4805bb311f2c689eda3f4b33aff1ff1f925a6f35  # incusd/instance/operationlock: Add List
+          git cherry-pick 4943b1aa5c4f5c61f0efc2706bad15bd9d13b7c6  # incusd: Add /internal/debug/locks
+          git cherry-pick 48e167f0e4ddae926740a6aa68e96ba20c7f93a5  # doc: Cover /internal/debug/locks
+          git cherry-pick 022651e0af96042e8d96f9c8e1b60c1870dc1cbf  # tests: Cover /internal/debug/locks
+          git cherry-pick 75ea5a3832f02fffbcb23b10cd4484915aa3d3fa  # incus-user: Keep the user directory on early return
+          git cherry-pick 89c8307de5d5deab8909736527cb461c5e82eb59  # tests: Check that incus-user keeps the key of a moved user
+          git cherry-pick 4e8be5dc43ba0e1842c5e87a6a16f7d05483d8ac  # incusd/seccomp: Don't collect the mount.fuse output
+          git cherry-pick 52a623e7257c7c20f57872f215aee189669fe8ba  # incusd/forksyscall: Don't block when opening the setxattr target
+          git cherry-pick ce4f08af55097d44fc48866da18a8b42265e19ac  # tests: Check setxattr interception on a FIFO
+          git cherry-pick ccd7fa9eda852415e6f566f58f54e3f779c3330e  # incusd/firewall/nftables: Match the ICMP code without a type
+          git cherry-pick 7e013752728c9a837f8c00993a96a173fdb6153e  # incusd/instance/qemu: Refuse boot state memory that isn't block aligned
+          git cherry-pick 8dd09db2d19be5d6cdb40052c653b3c13c2cdedb  # incusd/instance: Reload profiles when creating the instance
+          git cherry-pick fa538b7bff463909fdfa93106a6b8bf853e37f5c  # incusd/device/disk: Generate the I/O limits once per container start
+          git cherry-pick c2e25fc053ae82ffe92ef2866ab6d95649922aff  # tests: Check I/O limits on a non-root disk
+          git cherry-pick 0b1a95a1f90ec39679d7ff1c8e27177418bb4d58  # incusd/util: Bound the split of the authorization header
+          git cherry-pick 2535f922530425c38516c2179e627845dfaacdcf  # incusd/auth/oidc: Bound the split of the authorization header
+          git cherry-pick d9afbe84e8ed10c03ca0d65e9c99021cab31bd5e  # incusd/storage/s3: Bound the parsing of the authorization header
+          git cherry-pick a8e9616cbfcaf672e506290903675b7741ab2055  # incusd/device: Keep neighbor proxy entries used by another NIC
+          git cherry-pick 98f70f7869f9dfdacad61077788b082d69403ccf  # tests: Check that routed NICs sharing an address keep their neighbor proxy entry
+          git cherry-pick ddd8979a911102c9769561f3950ce18d30968e15  # incusd/firewall/nftables: Only list chains when looking up chains
+          git cherry-pick 44a7a77d9ae4676a7a8166ba2cf24f427925e77b  # incusd/storage: Accept generated bucket secret keys starting with + or /
+          git cherry-pick 5d528a53bd6da6d350bc0e3ac56fe6bfaabb40df  # incusd/certificates: Only allow server certificates with cluster join tokens
+          git cherry-pick b50d0ff2c62a2fbebe8e510188776b54cf68da9b  # incusd/operations: Update the timestamp on status changes
+          git cherry-pick b3eb332e0cdd9a04c77b73cb06a3c16c74d85aa2  # incusd/operations: Fix the recursive list in the API spec
+          git cherry-pick e13ea039749cc38e593ccb73dd870cb1eb24037b  # doc/rest-api: Refresh swagger YAML
+          git cherry-pick ebcb59a3cc458d0508002a00c8fbdc7704219b71  # incusd/network/address-set: Ignore ACLs deleted during the usage scan
+          git cherry-pick f0f87621281300178ee483e13a4cfdf13837075f  # incusd/storage/lvm: Restore shared mode on all shared volumes
+          git cherry-pick 5baba5d8d3fa9871353d986c5105ffa3bbda5ddf  # incusd/api_internal: Parse the resize hook size as decimal
+          git cherry-pick c2b93665ecd61705300c27cba4aa27ed7df858ae  # incusd/storage: Grow QCOW2 custom volumes of stopped instances
+          git cherry-pick f17e025cd3ba10bc6232c2624f2636c442f7ee86  # incusd/storage: Only restore dependent volumes the snapshot had
+          git cherry-pick 5f40ef35cc15ee7631e110a803990310512dc719  # incusd/cluster: Start instances left stopped by a failed evacuation on restore
+          git cherry-pick 2547157e560136db339495295c285cfc3ae91fc0  # internal/instance: Keep the RTC correction on copy
+          git cherry-pick f4a8313034825880e6745844e87acfc92462f483  # incusd/project: Allow the RTC correction keys in restricted projects
+          git cherry-pick ffa215f8cf993cabb14ee2202da91bc7155c0a14  # incusd/instances: Default cluster copies to the source architecture and root disk
+          git cherry-pick ac6ddda122d77807f825dccccc6bbd60a1533c13  # incusd/instance: Refuse snapshot changes during a pool move
+          git cherry-pick db92302f150ca86a62d15807acd281165bac0d0d  # incusd/storage: Run scheduled volume snapshots on the member using the volume
+          git cherry-pick 2aef3a5949a3a684d7e371c1bd2d7ee714a9ec39  # incusd/instance/drivers/qmp: Add BlockNodeChildren
+          git cherry-pick 92ae1f5b2a6dfc26632bfdebaf413336b34c0781  # incusd/instance/qemu: Keep persistent bitmaps writable under an overlay
+          git cherry-pick c12593db87876eedc8051db5f84dbd20b6219cd6  # incusd/instance/qemu: Drop privileges on stateful starts too
+          git cherry-pick b538707bbddd629211d6e33fce9b0717be96a526  # incusd/state: Add HostShutdownCtx
+          git cherry-pick 494f2226fd55ca14b95bb3798d09733fab15f487  # incusd/daemon: Signal the host shutdown to the instances
+          git cherry-pick 44fc7cc6600db9dca9fb3d87f4dbf094ba154eab  # incusd/instance: Keep the power state on host shutdown
+          git cherry-pick fabef4eba2934e143b020969c52dcc382ce4fc00  # incusd/instances: Don't restore the power state on shutdown
+          git cherry-pick 3491656fc159766f015933d971ae64ec84c3735c  # shared/idmap: Speed up hard link tracking
+          git cherry-pick d3e2726d1d9fb0126d9cfeac6f7dfd49213ac6e2  # incusd/instances: Don't retry auto-starting instances that can't start
+          git cherry-pick 7ef668b937b22f226c036a14f45525cb37eaafb1  # doc: Add notes on address filtering and file operations
+          git cherry-pick 063a5010d25a40ddaa09873bb7fc2bfb355a82e8  # incusd/apparmor/dnsmasq: Support dnsmasq being in /bin
 
           go build -o "/opt/incus/bin/fuidshift" github.com/lxc/incus/v7/cmd/fuidshift
           go build -o "/opt/incus/bin/incus" github.com/lxc/incus/v7/cmd/incus
