@@ -47,7 +47,7 @@ jobs:
       DISTROBUILDER_TAG: "distrobuilder-3.2"
       INCUS_COMPOSE_TAG: "v1.4.2"
       INCUS_TAG: "main"
-      INCUS_UI_CANONICAL_TAG: "incus-0.23.1.1"
+      INCUS_UI_CANONICAL_TAG: "incus-0.23.1.2"
       LXCFS_TAG: "v7.0.0"
       LXC_TAG: "v7.0.0"
 
@@ -57,7 +57,7 @@ jobs:
       EDK2_TAG: "edk2-stable202611"
       GOLANG_TAG: "go1.27.4"
       LEGO_TAG: "v4.35.2"
-      LIBTPMS_TAG: "v0.10.2"
+      LIBTPMS_TAG: "v0.10.3"
       LIBURING_TAG: "liburing-2.15"
       NASM_TAG: "nasm-2.16.03"
       NVIDIA_CONTAINER_TAG: "v1.20.2"
