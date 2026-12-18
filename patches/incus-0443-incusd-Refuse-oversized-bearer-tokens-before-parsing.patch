@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:29:18 -0500
+Subject: [PATCH] incusd: Refuse oversized bearer tokens before parsing them
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit d23729e49b75b92f892419287a480c6e26436acc)
+---
+ internal/server/auth/oidc/oidc.go | 8 ++++++++
+ internal/server/util/http.go      | 8 ++++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/internal/server/auth/oidc/oidc.go b/internal/server/auth/oidc/oidc.go
+index 0b9ed34909..053a1f100b 100644
+--- a/internal/server/auth/oidc/oidc.go
++++ b/internal/server/auth/oidc/oidc.go
+@@ -24,6 +24,9 @@ import (
+ 	"github.com/lxc/incus/v7/shared/util"
+ )
+ 
++// maxTokenSize is the longest access or ID token that the verifier parses.
++const maxTokenSize = 64 * 1024
++
+ // Verifier holds all information needed to verify an access token offline.
+ type Verifier struct {
+ 	accessTokenVerifier *op.AccessTokenVerifier
+@@ -318,6 +321,11 @@ func isTerminalRefreshError(err error) bool {
+ 
+ // verifyTokens validates the access token, or the ID token issued alongside an opaque one, and returns its claims.
+ func (o *Verifier) verifyTokens(ctx context.Context, r *http.Request, accessToken string, idToken string) (*oidc.AccessTokenClaims, error) {
++	// The tokens aren't authenticated yet and parsing them takes many times their size in memory.
++	if len(accessToken) > maxTokenSize || len(idToken) > maxTokenSize {
++		return nil, errors.New("OIDC token is too long")
++	}
++
+ 	if o.accessTokenVerifier == nil {
+ 		err := o.discover()
+ 		if err != nil {
+diff --git a/internal/server/util/http.go b/internal/server/util/http.go
+index 26cd8d85c7..f0d1d217d0 100644
+--- a/internal/server/util/http.go
++++ b/internal/server/util/http.go
+@@ -298,6 +298,9 @@ func IsJSONRequest(r *http.Request) bool {
+ 	return false
+ }
+ 
++// maxJwtTokenSize is the longest token that CheckJwtToken parses, signed tokens are well below it.
++const maxJwtTokenSize = 8192
++
+ // CheckJwtToken checks whether the given request has JWT token that is valid and
+ // signed with client certificate from the trusted certificates.
+ // Returns whether or not the token is valid, the fingerprint of the certificate and the certificate.
+@@ -323,6 +326,11 @@ func CheckJwtToken(r *http.Request, trustedCerts map[string]x509.Certificate) (b
+ 		return false, "", nil
+ 	}
+ 
++	// The token isn't authenticated yet and parsing it takes many times its size in memory.
++	if len(tokenString) > maxJwtTokenSize {
++		return false, "", nil
++	}
++
+ 	// Get a new JWT parser.
+ 	jwtParser := jwt.NewParser()
+ 

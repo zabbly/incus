@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:45:19 -0500
+Subject: [PATCH] incusd/response: Close the forwarded response body and follow
+ the client's context
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit e54b8127eb6b511e92a80d99212b0b3d8ea0e2dd)
+---
+ internal/server/response/response.go | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/response/response.go b/internal/server/response/response.go
+index d0dcc3cc01..28c55b8dcf 100644
+--- a/internal/server/response/response.go
++++ b/internal/server/response/response.go
+@@ -578,7 +578,7 @@ func (r *forwardedResponse) Render(w http.ResponseWriter) error {
+ 	}
+ 
+ 	url := fmt.Sprintf("%s%s", info.Addresses[0], r.request.URL.RequestURI())
+-	forwarded, err := http.NewRequest(r.request.Method, url, r.request.Body)
++	forwarded, err := http.NewRequestWithContext(r.request.Context(), r.request.Method, url, r.request.Body)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -602,6 +602,8 @@ func (r *forwardedResponse) Render(w http.ResponseWriter) error {
+ 		return err
+ 	}
+ 
++	defer logger.WarnOnError(response.Body.Close, "Failed to close response body")
++
+ 	for key := range response.Header {
+ 		w.Header().Set(key, response.Header.Get(key))
+ 	}

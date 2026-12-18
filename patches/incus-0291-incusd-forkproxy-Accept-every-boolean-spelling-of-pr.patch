@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:41:30 -0500
+Subject: [PATCH] incusd/forkproxy: Accept every boolean spelling of
+ proxy_protocol
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 37076ee48dfe91c1436d445665a02a8385a5ad29)
+---
+ cmd/incusd/main_forkproxy.go | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/cmd/incusd/main_forkproxy.go b/cmd/incusd/main_forkproxy.go
+index 223f6737be..ff22ed5623 100644
+--- a/cmd/incusd/main_forkproxy.go
++++ b/cmd/incusd/main_forkproxy.go
+@@ -275,6 +275,7 @@ import (
+ 	"github.com/lxc/incus/v7/internal/server/network"
+ 	_ "github.com/lxc/incus/v7/shared/cgo" // Used by cgo
+ 	"github.com/lxc/incus/v7/shared/logger"
++	"github.com/lxc/incus/v7/shared/util"
+ )
+ 
+ const forkproxyUDSSockFDNum int = C.FORKPROXY_UDS_SOCK_FD_NUM
+@@ -796,7 +797,7 @@ func (c *cmdForkproxy) run(cmd *cobra.Command, args []string) error {
+ 				continue
+ 			}
+ 
+-			err := listenerInstance(epFd, lAddr, cAddr, curFd, srcConn, args[11] == "true")
++			err := listenerInstance(epFd, lAddr, cAddr, curFd, srcConn, util.IsTrue(args[11]))
+ 			if err != nil {
+ 				proxyWarn("Failed to prepare new listener instance: %v", err)
+ 			}

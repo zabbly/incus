@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:29:33 -0500
+Subject: [PATCH] incusd: Refuse backup imports onto an existing instance
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 6bd8fc2cee5418308f36659ecfbb69d83292fbb3)
+---
+ cmd/incusd/instances_post.go       | 14 ++++++++++++++
+ internal/server/storage/backend.go |  7 +++++++
+ 2 files changed, 21 insertions(+)
+
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index 0139ae8c66..f015de89c7 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -1135,6 +1135,20 @@ func createFromBackup(s *state.State, r *http.Request, projectName string, data
+ 			return fmt.Errorf("Optimized backup storage driver %q differs from the target storage pool driver %q", bInfo.Backend, pool.Driver().Info().Name)
+ 		}
+ 
++		// Check that the instance name isn't already in use before touching storage.
++		err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
++			_, err := tx.GetInstanceID(ctx, bInfo.Project, bInfo.Name)
++
++			return err
++		})
++		if err != nil && !response.IsNotFoundError(err) {
++			return err
++		}
++
++		if err == nil {
++			return fmt.Errorf("Instance %q already exists", bInfo.Name)
++		}
++
+ 		// Dump tarball to storage. Because the backup file is unpacked and restored onto the storage
+ 		// device before the instance is created in the database it is necessary to return two functions;
+ 		// a post hook that can be run once the instance has been created in the database to run any
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index d16b5c4c34..48c4c07865 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -933,6 +933,13 @@ func (b *backend) CreateInstanceFromBackup(srcBackup backup.Info, srcData io.Rea
+ 		return nil, nil, fmt.Errorf("Backup metadata contained disallowed entries: %v", removed)
+ 	}
+ 
++	// Don't take over the path of an instance living on another pool (a dangling symlink is a leftover).
++	symlinkPath := InstancePath(instanceType, srcBackup.Project, srcBackup.Name, false)
++	symlinkTarget, err := os.Readlink(symlinkPath)
++	if err == nil && symlinkTarget != vol.MountPath() && util.PathExists(symlinkTarget) {
++		return nil, nil, errors.New("Cannot restore instance, already exists on another storage pool")
++	}
++
+ 	err = b.ensureInstanceSymlink(instanceType, srcBackup.Project, srcBackup.Name, vol.MountPath())
+ 	if err != nil {
+ 		return nil, nil, err

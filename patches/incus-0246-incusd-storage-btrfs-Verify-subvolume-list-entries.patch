@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:29:58 -0500
+Subject: [PATCH] incusd/storage/btrfs: Verify subvolume list entries
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 1f793546c1a3e0b1fcfe602ab8887048c824be9d)
+---
+ .../storage/drivers/driver_btrfs_utils.go     | 47 +++++++++++++++++--
+ .../storage/drivers/driver_btrfs_volumes.go   | 10 +++-
+ 2 files changed, 53 insertions(+), 4 deletions(-)
+
+diff --git a/internal/server/storage/drivers/driver_btrfs_utils.go b/internal/server/storage/drivers/driver_btrfs_utils.go
+index 6f31a3a59f..f2d564edbe 100644
+--- a/internal/server/storage/drivers/driver_btrfs_utils.go
++++ b/internal/server/storage/drivers/driver_btrfs_utils.go
+@@ -11,6 +11,7 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
++	"slices"
+ 	"sort"
+ 	"strconv"
+ 	"strings"
+@@ -111,6 +112,35 @@ func (d *btrfs) hasSubvolumes(path string) (bool, error) {
+ 	return stdout.Len() > 0, nil
+ }
+ 
++// isSubvolumeBeneath checks that subPath is a subvolume reached from rootPath without following any symlink.
++func (d *btrfs) isSubvolumeBeneath(rootPath string, subPath string) bool {
++	rootFd, err := unix.Open(rootPath, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
++	if err != nil {
++		return false
++	}
++
++	defer func() { _ = unix.Close(rootFd) }()
++
++	fd, err := unix.Openat2(rootFd, subPath, &unix.OpenHow{
++		Flags:   unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC,
++		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS,
++	})
++	if err != nil {
++		return false
++	}
++
++	defer func() { _ = unix.Close(fd) }()
++
++	stat := unix.Stat_t{}
++	err = unix.Fstat(fd, &stat)
++	if err != nil {
++		return false
++	}
++
++	// Check if BTRFS_FIRST_FREE_OBJECTID is the inode number.
++	return stat.Ino == 256
++}
++
+ func (d *btrfs) getSubvolumes(path string) ([]string, error) {
+ 	// Make sure the path has a trailing slash.
+ 	if !strings.HasSuffix(path, "/") {
+@@ -161,7 +191,7 @@ func (d *btrfs) getSubvolumes(path string) ([]string, error) {
+ 			return nil, err
+ 		}
+ 
+-		path = strings.TrimPrefix(path, poolMountPath+"/")
++		prefix := strings.TrimPrefix(path, poolMountPath+"/")
+ 		scanner := bufio.NewScanner(&stdout)
+ 		for scanner.Scan() {
+ 			fields := strings.Fields(scanner.Text())
+@@ -170,11 +200,22 @@ func (d *btrfs) getSubvolumes(path string) ([]string, error) {
+ 				continue
+ 			}
+ 
+-			if !strings.HasPrefix(fields[8], path) {
++			if !strings.HasPrefix(fields[8], prefix) {
++				continue
++			}
++
++			subVolPath := strings.TrimPrefix(fields[8], prefix)
++
++			// Paths are printed unescaped, a line break in a directory name can forge an entry.
++			if subVolPath == "." || subVolPath != filepath.Clean(subVolPath) || slices.Contains(result, subVolPath) {
++				continue
++			}
++
++			if !d.isSubvolumeBeneath(path, subVolPath) {
+ 				continue
+ 			}
+ 
+-			result = append(result, strings.TrimPrefix(fields[8], path))
++			result = append(result, subVolPath)
+ 		}
+ 	}
+ 
+diff --git a/internal/server/storage/drivers/driver_btrfs_volumes.go b/internal/server/storage/drivers/driver_btrfs_volumes.go
+index 226aaef746..f92fdc8ace 100644
+--- a/internal/server/storage/drivers/driver_btrfs_volumes.go
++++ b/internal/server/storage/drivers/driver_btrfs_volumes.go
+@@ -2163,6 +2163,7 @@ func (d *btrfs) volumeSnapshotsSorted(vol Volume, op *operations.Operation) ([]s
+ 	var snapshotNames []string
+ 
+ 	snapshotPrefix := fmt.Sprintf("%s-snapshots/%s/", vol.volType, vol.name)
++	snapshotsPath := GetVolumeSnapshotDir(vol.pool, vol.volType, vol.name)
+ 	scanner := bufio.NewScanner(&stdout)
+ 
+ 	for scanner.Scan() {
+@@ -2181,7 +2182,14 @@ func (d *btrfs) volumeSnapshotsSorted(vol Volume, op *operations.Operation) ([]s
+ 			continue
+ 		}
+ 
+-		snapshotNames = append(snapshotNames, filepath.Base(fields[8]))
++		snapshotName := filepath.Base(fields[8])
++
++		// Paths are printed unescaped, a line break in a directory name can forge an entry.
++		if slices.Contains(snapshotNames, snapshotName) || !d.isSubvolumeBeneath(snapshotsPath, snapshotName) {
++			continue
++		}
++
++		snapshotNames = append(snapshotNames, snapshotName)
+ 	}
+ 
+ 	return snapshotNames, nil

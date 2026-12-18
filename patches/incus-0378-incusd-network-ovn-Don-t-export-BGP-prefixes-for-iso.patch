@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:41:33 -0500
+Subject: [PATCH] incusd/network/ovn: Don't export BGP prefixes for isolated
+ networks
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 58158737af2c0037008cf18bad6d19ba7a3e0412)
+---
+ .../server/device/device_utils_network.go     |  6 ++++
+ internal/server/network/driver_ovn.go         | 30 +++++++++++++++++++
+ 2 files changed, 36 insertions(+)
+
+diff --git a/internal/server/device/device_utils_network.go b/internal/server/device/device_utils_network.go
+index 4d1d6e2763..1fa4890197 100644
+--- a/internal/server/device/device_utils_network.go
++++ b/internal/server/device/device_utils_network.go
+@@ -1042,6 +1042,12 @@ func bgpAddPrefix(d *deviceCommon, n network.Network, config map[string]string)
+ 		return nil
+ 	}
+ 
++	// Don't export anything for an isolated OVN network, its external routes aren't validated.
++	ovnNetwork, ok := n.(ovnNet)
++	if ok && ovnNetwork.UplinkName() == "none" {
++		return nil
++	}
++
+ 	// Parse nexthop configuration.
+ 	nexthopV4 := net.ParseIP(n.Config()["bgp.ipv4.nexthop"])
+ 	if nexthopV4 == nil {
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index d82041c7a3..8823d7a422 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -1516,6 +1516,26 @@ func (n *ovn) UplinkName() string {
+ 	return n.config["network"]
+ }
+ 
++// bgpSetup initializes BGP peers and prefixes.
++func (n *ovn) bgpSetup(oldConfig map[string]string) error {
++	// An isolated network has no uplink to validate its external subnets against, so export nothing.
++	if n.UplinkName() == "none" {
++		return n.bgpClear(n.config)
++	}
++
++	return n.common.bgpSetup(oldConfig)
++}
++
++// forwardBGPSetupPrefixes exports external forward addresses as prefixes.
++func (n *ovn) forwardBGPSetupPrefixes() error {
++	// Don't export anything for an isolated network.
++	if n.UplinkName() == "none" {
++		return n.state.BGP.RemovePrefixByOwner(fmt.Sprintf("network_%d_forward", n.id))
++	}
++
++	return n.common.forwardBGPSetupPrefixes()
++}
++
+ // parentNetwork returns the network owning our logical router, or nil if we own it.
+ func (n *ovn) parentNetwork() (*ovn, error) {
+ 	if n.parentID == 0 {
+@@ -4902,6 +4922,11 @@ func (n *ovn) Start() error {
+ 						online = true
+ 					}
+ 
++					// Don't export anything for an isolated network.
++					if n.UplinkName() == "none" {
++						continue
++					}
++
+ 					// Prepare advertisement.
+ 					ipVersion := uint(4)
+ 					if listenAddr.To4() == nil {
+@@ -9493,6 +9518,11 @@ func (n *ovn) forPeers(f func(targetOVNNet *ovn) error) error {
+ 
+ // loadBalancerBGPSetupPrefixes exports external load balancer addresses as prefixes.
+ func (n *ovn) loadBalancerBGPSetupPrefixes() error {
++	// Don't export anything for an isolated network.
++	if n.UplinkName() == "none" {
++		return n.state.BGP.RemovePrefixByOwner(fmt.Sprintf("network_%d_load_balancer", n.id))
++	}
++
+ 	listenAddresses := []string{}
+ 
+ 	err := n.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {

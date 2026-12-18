@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:24:28 -0500
+Subject: [PATCH] incusd/instance_console: Refuse websockets connecting after
+ the session ended
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit d0254685b84b183058699c47b046f00d40b087cb)
+---
+ cmd/incusd/instance_console.go | 46 +++++++++++++++++++++++++++++-----
+ 1 file changed, 40 insertions(+), 6 deletions(-)
+
+diff --git a/cmd/incusd/instance_console.go b/cmd/incusd/instance_console.go
+index c7541dbf35..8efcee6466 100644
+--- a/cmd/incusd/instance_console.go
++++ b/cmd/incusd/instance_console.go
+@@ -51,7 +51,10 @@ type consoleWs struct {
+ 	// map dynamic websocket connections to their associated console file
+ 	dynamic map[*websocket.Conn]*os.File
+ 
+-	// locks needed to access the "conns" member
++	// set once the session has ended and its connections were closed
++	closed bool
++
++	// locks needed to access the "conns", "dynamic" and "closed" members
+ 	connsLock sync.Mutex
+ 
+ 	// channel to wait until all websockets are properly connected
+@@ -76,6 +79,9 @@ type consoleWs struct {
+ // consoleConnectTimeout is how long to wait for the client to connect its websockets.
+ const consoleConnectTimeout = 10 * time.Second
+ 
++// errConsoleEnded is returned to websockets connecting after their session ended.
++var errConsoleEnded = errors.New("Console session has ended")
++
+ func (s *consoleWs) metadata() any {
+ 	fds := jmap.Map{}
+ 	for fd, secret := range s.fds {
+@@ -118,7 +124,15 @@ func (s *consoleWs) connectConsole(r *http.Request, w http.ResponseWriter) error
+ 				return err
+ 			}
+ 
++			// Don't let a connection outlive its session.
+ 			s.connsLock.Lock()
++			if s.closed {
++				s.connsLock.Unlock()
++				_ = conn.Close()
++
++				return errConsoleEnded
++			}
++
+ 			s.conns[fd] = conn
+ 			s.connsLock.Unlock()
+ 
+@@ -165,7 +179,15 @@ func (s *consoleWs) connectVGA(r *http.Request, w http.ResponseWriter) error {
+ 		if fd == -1 {
+ 			logger.Debug("VGA control websocket connected")
+ 
++			// Don't let a connection outlive its session.
+ 			s.connsLock.Lock()
++			if s.closed {
++				s.connsLock.Unlock()
++				_ = conn.Close()
++
++				return errConsoleEnded
++			}
++
+ 			s.conns[fd] = conn
+ 			s.connsLock.Unlock()
+ 
+@@ -187,6 +209,20 @@ func (s *consoleWs) connectVGA(r *http.Request, w http.ResponseWriter) error {
+ 			return err
+ 		}
+ 
++		// Record the channel before mirroring so that it can't outlive its session.
++		s.connsLock.Lock()
++		if s.closed {
++			s.connsLock.Unlock()
++			_ = conn.Close()
++			_ = console.Close()
++			close(consoleDisconnectCh)
++
++			return errConsoleEnded
++		}
++
++		s.dynamic[conn] = console
++		s.connsLock.Unlock()
++
+ 		// Mirror the console and websocket.
+ 		go func() {
+ 			l := logger.AddContext(logger.Ctx{"address": conn.RemoteAddr().String()})
+@@ -203,10 +239,6 @@ func (s *consoleWs) connectVGA(r *http.Request, w http.ResponseWriter) error {
+ 			close(consoleDisconnectCh)
+ 		}()
+ 
+-		s.connsLock.Lock()
+-		s.dynamic[conn] = console
+-		s.connsLock.Unlock()
+-
+ 		return nil
+ 	}
+ 
+@@ -405,11 +437,13 @@ func (s *consoleWs) notify(ch chan bool) {
+ 	}
+ }
+ 
+-// closeConns closes every websocket and dynamic console connection.
++// closeConns closes every websocket and dynamic console connection and marks the session as ended.
+ func (s *consoleWs) closeConns() {
+ 	s.connsLock.Lock()
+ 	defer s.connsLock.Unlock()
+ 
++	s.closed = true
++
+ 	for _, conn := range s.conns {
+ 		if conn != nil {
+ 			_ = conn.Close()

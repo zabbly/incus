@@ -1,0 +1,393 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Wed, 2 Dec 2026 11:43:06 -0500
+Subject: [PATCH] incusd: Limit running compressors and drop stalled direct
+ exports
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit fc4b24c97e28ca008053cbf37a401414ea168837)
+---
+ cmd/incusd/backup.go                 |   9 ++-
+ cmd/incusd/images.go                 | 116 +++++++++++++++++++++++++--
+ cmd/incusd/instance_backup.go        |   2 +-
+ cmd/incusd/storage_buckets_backup.go |   2 +-
+ cmd/incusd/storage_volumes_backup.go |   2 +-
+ internal/server/response/response.go |  64 ++++++++++++---
+ 6 files changed, 175 insertions(+), 20 deletions(-)
+
+diff --git a/cmd/incusd/backup.go b/cmd/incusd/backup.go
+index ef33f5d356..362ff744e4 100644
+--- a/cmd/incusd/backup.go
++++ b/cmd/incusd/backup.go
+@@ -85,6 +85,9 @@ func backupDecompress(decomArgs []string, tarFile *os.File, budget int64) error
+ 	return err
+ }
+ 
++// exportWriteTimeout is how long the client of a direct export may go without accepting data.
++const exportWriteTimeout = 5 * time.Minute
++
+ // Create a new backup.
+ func backupCreate(ctx context.Context, s *state.State, args db.InstanceBackup, sourceInst instance.Instance, op *operations.Operation, writer *io.PipeWriter) error {
+ 	l := logger.AddContext(logger.Ctx{"project": sourceInst.Project().Name, "instance": sourceInst.Name(), "name": args.Name})
+@@ -230,7 +233,7 @@ func backupCreate(ctx context.Context, s *state.State, args db.InstanceBackup, s
+ 
+ 		var err error
+ 		if compress != "none" {
+-			err = compressFile(compress, tarPipeReader, backupProgressWriter)
++			err = compressFile(ctx, sourceInst.Project().Name, compress, tarPipeReader, backupProgressWriter)
+ 		} else {
+ 			_, err = util.SafeCopy(backupProgressWriter, tarPipeReader)
+ 		}
+@@ -598,7 +601,7 @@ func volumeBackupCreate(ctx context.Context, s *state.State, args db.StoragePool
+ 
+ 			var err error
+ 			if compress != "none" {
+-				err = compressFile(compress, tarPipeReader, fileWriter)
++				err = compressFile(ctx, projectName, compress, tarPipeReader, fileWriter)
+ 			} else {
+ 				_, err = util.SafeCopy(fileWriter, tarPipeReader)
+ 			}
+@@ -865,7 +868,7 @@ func bucketBackupCreate(ctx context.Context, s *state.State, args db.StoragePool
+ 
+ 		var err error
+ 		if compress != "none" {
+-			err = compressFile(compress, tarPipeReader, tarFileWriter)
++			err = compressFile(ctx, projectName, compress, tarPipeReader, tarFileWriter)
+ 		} else {
+ 			_, err = util.SafeCopy(tarFileWriter, tarPipeReader)
+ 		}
+diff --git a/cmd/incusd/images.go b/cmd/incusd/images.go
+index 5de942f35c..e269cc8bf5 100644
+--- a/cmd/incusd/images.go
++++ b/cmd/incusd/images.go
+@@ -20,6 +20,7 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
++	"runtime"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -28,6 +29,7 @@ import (
+ 
+ 	"github.com/kballard/go-shellquote"
+ 	"go.yaml.in/yaml/v4"
++	"golang.org/x/sync/semaphore"
+ 
+ 	incus "github.com/lxc/incus/v7/client"
+ 	"github.com/lxc/incus/v7/internal/filter"
+@@ -148,7 +150,93 @@ func (w *errorRecordingWriter) Write(p []byte) (int, error) {
+ 	return n, err
+ }
+ 
+-func compressFile(compress string, infile io.Reader, outfile io.Writer) error {
++// compressorLimiter limits running compressors, server-wide and per project.
++type compressorLimiter struct {
++	global     *semaphore.Weighted
++	perProject int64
++
++	mu       sync.Mutex
++	projects map[string]*compressorProject
++}
++
++// compressorProject tracks the slots of one project, refs counts both holders and waiters.
++type compressorProject struct {
++	slots *semaphore.Weighted
++	refs  int
++}
++
++// newCompressorLimiter leaves at least one slot out of reach of any single project.
++func newCompressorLimiter(slots int64) *compressorLimiter {
++	return &compressorLimiter{
++		global:     semaphore.NewWeighted(slots),
++		perProject: max(1, slots-1),
++		projects:   map[string]*compressorProject{},
++	}
++}
++
++// unref drops the project entry once nothing holds or waits on it.
++func (l *compressorLimiter) unref(projectName string, p *compressorProject) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++
++	p.refs--
++	if p.refs == 0 {
++		delete(l.projects, projectName)
++	}
++}
++
++// acquire waits for a slot and returns the function releasing it.
++func (l *compressorLimiter) acquire(ctx context.Context, projectName string) (func(), error) {
++	l.mu.Lock()
++	p, ok := l.projects[projectName]
++	if !ok {
++		p = &compressorProject{slots: semaphore.NewWeighted(l.perProject)}
++		l.projects[projectName] = p
++	}
++
++	p.refs++
++	l.mu.Unlock()
++
++	// The project slot comes first so that a project never queues for more than its share.
++	err := p.slots.Acquire(ctx, 1)
++	if err != nil {
++		l.unref(projectName, p)
++
++		return nil, err
++	}
++
++	err = l.global.Acquire(ctx, 1)
++	if err != nil {
++		p.slots.Release(1)
++		l.unref(projectName, p)
++
++		return nil, err
++	}
++
++	return func() {
++		l.global.Release(1)
++		p.slots.Release(1)
++		l.unref(projectName, p)
++	}, nil
++}
++
++// compressorSlots limits how many compressors run at once, further requests wait for a slot.
++var compressorSlots = newCompressorLimiter(int64(max(4, runtime.NumCPU()/2)))
++
++// compressFile runs the compressor once a slot is available to the project.
++func compressFile(ctx context.Context, projectName string, compress string, infile io.Reader, outfile io.Writer) error {
++	release, err := compressorSlots.acquire(ctx, projectName)
++	if err != nil {
++		return err
++	}
++
++	defer release()
++
++	return runCompressor(ctx, compress, infile, outfile)
++}
++
++// runCompressor runs the compressor, the caller is responsible for holding a slot.
++func runCompressor(ctx context.Context, compress string, infile io.Reader, outfile io.Writer) error {
+ 	// Compressors with reproducible output and the flags needed for it.
+ 	reproducible := map[string][]string{
+ 		"gzip": {"-n"},
+@@ -181,11 +269,15 @@ func compressFile(compress string, infile io.Reader, outfile io.Writer) error {
+ 		}
+ 
+ 		args = append(args, "--no-skip", "--force", "--compressor", "xz", tempfile.Name())
+-		cmd = exec.Command(args[0], args[1:]...)
++		cmd = exec.CommandContext(ctx, args[0], args[1:]...)
+ 		cmd.Stdin = infile
+ 
+ 		output, err := cmd.CombinedOutput()
+ 		if err != nil {
++			if ctx.Err() != nil {
++				return ctx.Err()
++			}
++
+ 			return fmt.Errorf("tar2sqfs: %v (%v)", err, strings.TrimSpace(string(output)))
+ 		}
+ 		// Replay the result to outfile
+@@ -223,12 +315,16 @@ func compressFile(compress string, infile io.Reader, outfile io.Writer) error {
+ 		writer := &errorRecordingWriter{w: outfile}
+ 		stderr := bytes.Buffer{}
+ 
+-		cmd := exec.Command(fields[0], args...)
++		cmd := exec.CommandContext(ctx, fields[0], args...)
+ 		cmd.Stdin = infile
+ 		cmd.Stdout = writer
+ 		cmd.Stderr = &stderr
+ 		err := cmd.Run()
+ 		if err != nil {
++			if ctx.Err() != nil {
++				return ctx.Err()
++			}
++
+ 			if writer.err != nil {
+ 				return writer.err
+ 			}
+@@ -406,6 +502,15 @@ func imgPostInstanceInfo(ctx context.Context, s *state.State, r *http.Request, r
+ 		}
+ 	}
+ 
++	// Wait for a slot (a publish counts as one even when it runs two compressors).
++	releaseCompressor := func() {}
++	if compress != "none" {
++		releaseCompressor, err = compressorSlots.acquire(ctx, c.Project().Name)
++		if err != nil {
++			return nil, err
++		}
++	}
++
+ 	// Setup tar, optional compress and sha256 to happen in one pass.
+ 	wg := sync.WaitGroup{}
+ 	var compressErr error
+@@ -425,7 +530,7 @@ func imgPostInstanceInfo(ctx context.Context, s *state.State, r *http.Request, r
+ 
+ 		go func() {
+ 			defer wg.Done()
+-			compressErr = compressFile(compress, tarReader, compressWriter)
++			compressErr = runCompressor(ctx, compress, tarReader, compressWriter)
+ 
+ 			// If a compression error occurred, close the writer to end the instance export.
+ 			if compressErr != nil {
+@@ -449,7 +554,7 @@ func imgPostInstanceInfo(ctx context.Context, s *state.State, r *http.Request, r
+ 
+ 		go func() {
+ 			defer wg.Done()
+-			compressErr = compressFile(compress, tarReader, compressWriter)
++			compressErr = runCompressor(ctx, compress, tarReader, compressWriter)
+ 			// If a compression error occurred, close the writer to end the instance export.
+ 			if compressErr != nil {
+ 				_ = rootfsProgressWriter.Close()
+@@ -493,6 +598,7 @@ func imgPostInstanceInfo(ctx context.Context, s *state.State, r *http.Request, r
+ 	_ = metaProgressWriter.Close()
+ 	_ = rootfsProgressWriter.Close()
+ 	wg.Wait() // Wait until compression helper has finished if used.
++	releaseCompressor()
+ 	_ = metaFile.Close()
+ 	_ = rootfsFile.Close()
+ 
+diff --git a/cmd/incusd/instance_backup.go b/cmd/incusd/instance_backup.go
+index 8a20d8fe4f..6c6233119e 100644
+--- a/cmd/incusd/instance_backup.go
++++ b/cmd/incusd/instance_backup.go
+@@ -477,7 +477,7 @@ func instanceBackupsPost(d *Daemon, r *http.Request) response.Response {
+ 			return response.InternalError(err)
+ 		}
+ 
+-		return response.PipeResponse(r, reader)
++		return response.PipeResponse(r, reader, exportWriteTimeout, backupCancel)
+ 	}
+ 
+ 	return operations.OperationResponse(op)
+diff --git a/cmd/incusd/storage_buckets_backup.go b/cmd/incusd/storage_buckets_backup.go
+index c14ed81b54..79545bea10 100644
+--- a/cmd/incusd/storage_buckets_backup.go
++++ b/cmd/incusd/storage_buckets_backup.go
+@@ -535,7 +535,7 @@ func storagePoolBucketBackupsPost(d *Daemon, r *http.Request) response.Response
+ 			return response.InternalError(err)
+ 		}
+ 
+-		return response.PipeResponse(r, reader)
++		return response.PipeResponse(r, reader, exportWriteTimeout, backupCancel)
+ 	}
+ 
+ 	return operations.OperationResponse(op)
+diff --git a/cmd/incusd/storage_volumes_backup.go b/cmd/incusd/storage_volumes_backup.go
+index 783ff2f365..a2df57470e 100644
+--- a/cmd/incusd/storage_volumes_backup.go
++++ b/cmd/incusd/storage_volumes_backup.go
+@@ -634,7 +634,7 @@ func storagePoolVolumeTypeCustomBackupsPost(d *Daemon, r *http.Request) response
+ 			return response.InternalError(err)
+ 		}
+ 
+-		return response.PipeResponse(r, reader)
++		return response.PipeResponse(r, reader, exportWriteTimeout, backupCancel)
+ 	}
+ 
+ 	return operations.OperationResponse(op)
+diff --git a/internal/server/response/response.go b/internal/server/response/response.go
+index 28c55b8dcf..7177d73cd1 100644
+--- a/internal/server/response/response.go
++++ b/internal/server/response/response.go
+@@ -790,13 +790,16 @@ func (r *upgradeResponse) Render(w http.ResponseWriter) error {
+ }
+ 
+ type pipeResponse struct {
+-	req    *http.Request
+-	reader *io.PipeReader
++	req     *http.Request
++	reader  *io.PipeReader
++	timeout time.Duration
++	cancel  func()
+ }
+ 
+ // PipeResponse returns a new pipe response.
+-func PipeResponse(r *http.Request, reader *io.PipeReader) Response {
+-	return &pipeResponse{r, reader}
++// A client accepting no data for the timeout gets dropped, cancel is called when the response is cut short.
++func PipeResponse(r *http.Request, reader *io.PipeReader, timeout time.Duration, cancel func()) Response {
++	return &pipeResponse{r, reader, timeout, cancel}
+ }
+ 
+ // Code returns the HTTP code.
+@@ -804,27 +807,70 @@ func (r *pipeResponse) Code() int {
+ 	return http.StatusOK
+ }
+ 
++// stallWriter fails a write which the client doesn't accept within the timeout.
++type stallWriter struct {
++	w       io.Writer
++	rc      *http.ResponseController
++	timeout time.Duration
++}
++
++// Write sends and flushes the data under a deadline of its own.
++func (s *stallWriter) Write(p []byte) (int, error) {
++	err := s.rc.SetWriteDeadline(time.Now().Add(s.timeout))
++	if err != nil {
++		return 0, err
++	}
++
++	n, err := s.w.Write(p)
++	if err == nil {
++		err = s.rc.Flush()
++	}
++
++	// An HTTP/2 deadline resets the stream even with no write pending, so clear it.
++	_ = s.rc.SetWriteDeadline(time.Time{})
++
++	return n, err
++}
++
+ // Render writes the response.
+ func (r *pipeResponse) Render(w http.ResponseWriter) error {
+ 	defer logger.WarnOnError(r.reader.Close, "Failed to close reader")
++
++	rc := http.NewResponseController(w)
++
++	var dst io.Writer = w
++	if r.timeout > 0 {
++		dst = &stallWriter{w: w, rc: rc, timeout: r.timeout}
++	}
++
++	// Stop waiting for data once the client is gone.
++	stop := context.AfterFunc(r.req.Context(), func() { _ = r.reader.CloseWithError(r.req.Context().Err()) })
++	defer stop()
++
+ 	w.Header().Set("Content-Type", "application/octet-stream")
+ 	w.WriteHeader(r.Code())
+ 
+ 	// We really want to flush the headers now, so that we do not hit a timeout on the receiver side
+ 	// in the case of slow optimized storage export.
+-	flusher, ok := w.(http.Flusher)
+-	if ok {
+-		flusher.Flush()
+-	}
++	_ = rc.Flush()
+ 
+-	_, err := util.SafeCopy(w, r.reader)
++	_, err := util.SafeCopy(dst, r.reader)
+ 	if err != nil {
++		if r.cancel != nil {
++			r.cancel()
++		}
++
+ 		// It's too late to send a clean error back to the client, so
+ 		// instead use the Go HTTP ErrAbortHandler logic to terminate the
+ 		// connection. This does not cause the daemon itself to panic.
+ 		panic(http.ErrAbortHandler)
+ 	}
+ 
++	// Bound the end of the response as well, the server clears this once done.
++	if r.timeout > 0 {
++		_ = rc.SetWriteDeadline(time.Now().Add(r.timeout))
++	}
++
+ 	return nil
+ }
+ 

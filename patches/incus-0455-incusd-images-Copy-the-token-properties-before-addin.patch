@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:20:03 -0500
+Subject: [PATCH] incusd/images: Copy the token properties before adding the
+ upload ones
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 8aff8ae8715af5a36fad68e7d7d03dfb23d92009)
+---
+ cmd/incusd/images.go | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/cmd/incusd/images.go b/cmd/incusd/images.go
+index 1f677a6e6d..c6cc529d13 100644
+--- a/cmd/incusd/images.go
++++ b/cmd/incusd/images.go
+@@ -1049,7 +1049,8 @@ func getImgPostInfo(ctx context.Context, s *state.State, r *http.Request, buildd
+ 	if ok {
+ 		props, ok := properties.(map[string]string)
+ 		if ok {
+-			info.Properties = props
++			// Copy as the map is shared with the token operation.
++			info.Properties = maps.Clone(props)
+ 		}
+ 	} else {
+ 		info.Properties = imageMeta.Properties

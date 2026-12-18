@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:22:44 -0500
+Subject: [PATCH] incusd/cluster: Bring a restored member back online when some
+ instances can't be restored
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 3801b281323f82607a84345557c78c5524b73655)
+---
+ cmd/incusd/api_cluster_evacuation.go | 9 +++------
+ doc/howto/cluster_manage.md          | 2 ++
+ 2 files changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/cmd/incusd/api_cluster_evacuation.go b/cmd/incusd/api_cluster_evacuation.go
+index 1fb636f744..bcbf0e935f 100644
+--- a/cmd/incusd/api_cluster_evacuation.go
++++ b/cmd/incusd/api_cluster_evacuation.go
+@@ -607,13 +607,10 @@ func restoreClusterMember(d *Daemon, r *http.Request, skipInstances bool) respon
+ 			}
+ 		}
+ 
+-		// Migrate back the remote instances.
+-		err = concurrentInstanceActions(instances, "Failed to restore instances", func(inst instance.Instance) error {
++		// Instances that can't be restored get reported at the end, they don't keep the member out of service.
++		restoreErr := concurrentInstanceActions(instances, "Failed to restore instances", func(inst instance.Instance) error {
+ 			return restoreClusterMemberFunc(inst, op, originName, r, s)
+ 		})
+-		if err != nil {
+-			return err
+-		}
+ 
+ 		// Set node status to CREATED.
+ 		err = evacuateClusterSetState(s, originName, db.ClusterMemberStateCreated)
+@@ -625,7 +622,7 @@ func restoreClusterMember(d *Daemon, r *http.Request, skipInstances bool) respon
+ 
+ 		s.Events.SendLifecycle(api.ProjectDefaultName, lifecycle.ClusterMemberRestored.Event(originName, op.Requestor(), nil))
+ 
+-		return nil
++		return restoreErr
+ 	}
+ 
+ 	op, err := operations.OperationCreate(s, "", operations.OperationClassTask, operationtype.ClusterMemberRestore, nil, nil, run, nil, nil, r)
+diff --git a/doc/howto/cluster_manage.md b/doc/howto/cluster_manage.md
+index e14b0084f5..b46ab5fa10 100644
+--- a/doc/howto/cluster_manage.md
++++ b/doc/howto/cluster_manage.md
+@@ -75,6 +75,8 @@ Instances are shut down cleanly, respecting the `boot.host_shutdown_timeout` con
+ 
+ When the evacuated server is available again, use the [`incus cluster restore`](incus_cluster_restore.md) command to move the server back into a normal running state.
+ This command also moves the evacuated instances back from the servers that were temporarily holding them.
++If some instances can't be restored, the command reports them but the server still returns to a normal running state.
++Run the command again once the issue is resolved to move the remaining instances back.
+ 
+ (cluster-automatic-evacuation)=
+ ### Cluster healing

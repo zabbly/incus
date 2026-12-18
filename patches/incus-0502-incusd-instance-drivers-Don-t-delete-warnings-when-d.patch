@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:23:47 -0500
+Subject: [PATCH] incusd/instance/drivers: Don't delete warnings when deleting
+ a snapshot
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 0ffdf1db7e7f605e967fdc27d0d280dbe89dd86c)
+---
+ internal/server/instance/drivers/driver_common.go | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/internal/server/instance/drivers/driver_common.go b/internal/server/instance/drivers/driver_common.go
+index 3f76bcf4d5..5a682b9151 100644
+--- a/internal/server/instance/drivers/driver_common.go
++++ b/internal/server/instance/drivers/driver_common.go
+@@ -1101,6 +1101,11 @@ func (d *common) onStopOperationSetup(target string) (*operationlock.InstanceOpe
+ 
+ // warningsDelete deletes any persistent warnings for the instance.
+ func (d *common) warningsDelete() error {
++	// Snapshots have no warnings and share IDs with unrelated instances.
++	if d.isSnapshot {
++		return nil
++	}
++
+ 	err := d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 		return dbCluster.DeleteWarnings(ctx, tx.Tx(), dbCluster.TypeInstance, d.ID())
+ 	})

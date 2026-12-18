@@ -1,0 +1,478 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:24:05 -0500
+Subject: [PATCH] incusd/instance/lxc: Check that the command socket is held by
+ the LXC monitor
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit d10424345740a3b06ff657621514c9d063896c3a)
+---
+ cmd/incusd/main_forkexec.go                   |  23 ++-
+ internal/server/device/proxy.go               |  14 +-
+ .../server/instance/drivers/driver_lxc.go     | 160 +++++++++++++++---
+ .../instance/drivers/driver_lxc_monitor.go    |  91 ++++++++++
+ .../server/instance/instance_interface.go     |   1 +
+ 5 files changed, 253 insertions(+), 36 deletions(-)
+ create mode 100644 internal/server/instance/drivers/driver_lxc_monitor.go
+
+diff --git a/cmd/incusd/main_forkexec.go b/cmd/incusd/main_forkexec.go
+index 586834a921..b82edb0d94 100644
+--- a/cmd/incusd/main_forkexec.go
++++ b/cmd/incusd/main_forkexec.go
+@@ -141,8 +141,20 @@ restart:
+ #define EXEC_STDERR_FD 5
+ #define EXEC_PIPE_FD 6
+ #define EXEC_ENV_FD 7
++#define EXEC_GATE_FD 8
+ #define ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
+ 
++// Only run the command once the daemon has checked the LXC monitor we've attached through.
++static int forkexec_run_command(void *payload)
++{
++	char c;
++
++	if (read_nointr(EXEC_GATE_FD, &c, 1) != 1)
++		return -1;
++
++	return lxc_attach_run_command(payload);
++}
++
+ // We use a separate function because cleanup macros are called during stack
+ // unwinding if I'm not mistaken and if the compiler knows it exits it won't
+ // call them. That's not a problem since we're exiting but I just like to be on
+@@ -152,6 +164,7 @@ __attribute__ ((noinline)) static int __forkexec(void)
+ {
+ 	__do_close int status_pipe = EXEC_PIPE_FD;
+ 	__do_close int env_fd = EXEC_ENV_FD;
++	__do_close int gate_pipe = EXEC_GATE_FD;
+ 	__do_free_string_list char **argvp = NULL, **envvp = NULL;
+ 	__do_free char *env_buf = NULL;
+ 	size_t env_len = 0, env_size = 0;
+@@ -163,7 +176,7 @@ __attribute__ ((noinline)) static int __forkexec(void)
+ 	lxc_attach_command_t command = {
+ 		.program = NULL,
+ 	};
+-	int fds_to_ignore[] = {EXEC_STDIN_FD, EXEC_STDOUT_FD, EXEC_STDERR_FD, EXEC_PIPE_FD};
++	int fds_to_ignore[] = {EXEC_STDIN_FD, EXEC_STDOUT_FD, EXEC_STDERR_FD, EXEC_PIPE_FD, EXEC_GATE_FD};
+ 	ssize_t ret;
+ 	pid_t attached_pid;
+ 	uid_t uid;
+@@ -264,7 +277,7 @@ __attribute__ ((noinline)) static int __forkexec(void)
+ 	if (!argvp || !*argvp)
+ 		return log_error(EXIT_FAILURE, "No command specified");
+ 
+-	ret = incus_close_range(EXEC_PIPE_FD + 1, UINT_MAX, CLOSE_RANGE_UNSHARE);
++	ret = incus_close_range(EXEC_GATE_FD + 1, UINT_MAX, CLOSE_RANGE_UNSHARE);
+ 	if (ret) {
+ 		// Fallback to close_inherited() when the syscall is not
+ 		// available or when CLOSE_RANGE_UNSHARE isn't supported.
+@@ -282,6 +295,10 @@ __attribute__ ((noinline)) static int __forkexec(void)
+ 	if (ret)
+ 		return log_errno(EXIT_FAILURE, "Failed to make pipe close-on-exec");
+ 
++	ret = fd_cloexec(gate_pipe, true);
++	if (ret)
++		return log_errno(EXIT_FAILURE, "Failed to make pipe close-on-exec");
++
+ 	c = lxc_container_new(name, lxcpath);
+ 	if (!c)
+ 		return log_error(EXIT_FAILURE, "Failed to load new container %s/%s", lxcpath, name);
+@@ -303,7 +320,7 @@ __attribute__ ((noinline)) static int __forkexec(void)
+ 	command.program = argvp[0];
+ 	command.argv = argvp;
+ 
+-	ret = c->attach(c, lxc_attach_run_command, &command, &attach_options, &attached_pid);
++	ret = c->attach(c, forkexec_run_command, &command, &attach_options, &attached_pid);
+ 	if (ret < 0)
+ 		return EXIT_FAILURE;
+ 
+diff --git a/internal/server/device/proxy.go b/internal/server/device/proxy.go
+index e2c3bd42cf..2e2557f8e1 100644
+--- a/internal/server/device/proxy.go
++++ b/internal/server/device/proxy.go
+@@ -25,7 +25,6 @@ import (
+ 	"github.com/lxc/incus/v7/internal/server/instance/instancetype"
+ 	"github.com/lxc/incus/v7/internal/server/ip"
+ 	"github.com/lxc/incus/v7/internal/server/network"
+-	"github.com/lxc/incus/v7/internal/server/project"
+ 	"github.com/lxc/incus/v7/internal/server/warnings"
+ 	"github.com/lxc/incus/v7/shared/api"
+ 	"github.com/lxc/incus/v7/shared/logger"
+@@ -669,18 +668,15 @@ func (d *proxy) stopNATMonitor() {
+ }
+ 
+ func (d *proxy) setupProxyProcInfo() (*proxyProcInfo, error) {
+-	cname := project.Instance(d.inst.Project().Name, d.inst.Name())
+-	cc, err := instance.NewLXCContainer(cname, d.state.OS.LxcPath)
+-	if err != nil {
+-		return nil, err
++	c, ok := d.inst.(instance.Container)
++	if !ok {
++		return nil, errors.New("Instance is not a container")
+ 	}
+ 
+-	defer logger.WarnOnError(cc.Release, "Failed to release container")
+-
+-	containerPid := strconv.Itoa(cc.InitPid())
++	containerPid := strconv.Itoa(c.InitPID())
+ 	daemonPid := strconv.Itoa(os.Getpid())
+ 
+-	cPidFd, err := cc.InitPidFd()
++	cPidFd, err := c.InitPidFd()
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 1c1cc1e0ae..c878252bc2 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -4087,18 +4087,28 @@ func (d *lxc) getLxcState() (liblxc.State, error) {
+ 		return liblxc.StateMap["STOPPED"], err
+ 	}
+ 
+-	monitor := make(chan liblxc.State, 1)
++	var lxcState liblxc.State
+ 
+-	go func(c *liblxc.Container) {
+-		monitor <- c.State()
+-	}(cc)
++	// The container can only be running if its own LXC monitor is the one answering.
++	running, err := d.monitorQuery(func() error {
++		monitor := make(chan liblxc.State, 1)
+ 
+-	select {
+-	case lxcState := <-monitor:
+-		return lxcState, nil
+-	case <-time.After(5 * time.Second):
+-		return liblxc.StateMap["FROZEN"], errors.New("Monitor is unresponsive")
++		go func(c *liblxc.Container) {
++			monitor <- c.State()
++		}(cc)
++
++		select {
++		case lxcState = <-monitor:
++			return nil
++		case <-time.After(5 * time.Second):
++			return errors.New("Monitor is unresponsive")
++		}
++	})
++	if err != nil || !running {
++		return liblxc.StateMap["STOPPED"], err
+ 	}
++
++	return lxcState, nil
+ }
+ 
+ // RenderWithUsage renders the API response including disk usage.
+@@ -5493,7 +5503,7 @@ func (d *lxc) Update(args db.InstanceArgs, userRequested bool) error {
+ 				}
+ 			} else if key == "limits.memory.oom_priority" {
+ 				// Configure the OOM priority.
+-				err = d.setOOMPriority(cc.InitPid())
++				err = d.setOOMPriority(d.InitPID())
+ 				if err != nil {
+ 					d.logger.Warn("Failed to set OOM priority", logger.Ctx{
+ 						"err":      err,
+@@ -8571,36 +8581,85 @@ func (d *lxc) Exec(req api.InstanceExecPost, stdin *os.File, stdout *os.File, st
+ 		return nil, err
+ 	}
+ 
++	defer func() { _ = wStatus.Close() }()
++
+ 	// Setup the environment PIPE
+ 	rEnv, wEnv, err := os.Pipe()
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
+-	cmd.ExtraFiles = []*os.File{stdin, stdout, stderr, wStatus, rEnv}
+-	err = cmd.Start()
+-	_ = wStatus.Close()
+-	_ = rEnv.Close()
++	defer func() { _ = rEnv.Close() }()
++	defer func() { _ = wEnv.Close() }()
++
++	// Setup the PIPE holding the command back until the LXC monitor has been checked.
++	rGate, wGate, err := os.Pipe()
+ 	if err != nil {
+-		_ = wEnv.Close()
+ 		return nil, err
+ 	}
+ 
+-	_, err = wEnv.Write(envBuf)
+-	_ = wEnv.Close()
++	defer func() { _ = rGate.Close() }()
++	defer func() { _ = wGate.Close() }()
++
++	var attachedPid int
++
++	cmd.ExtraFiles = []*os.File{stdin, stdout, stderr, wStatus, rEnv, rGate}
++
++	// liblxc attaches to what the LXC monitor tells it, so that must be the container's own.
++	running, err := d.monitorQuery(func() error {
++		err := cmd.Start()
++		if err != nil {
++			return err
++		}
++
++		_ = wStatus.Close()
++		_ = rEnv.Close()
++
++		_, err = wEnv.Write(envBuf)
++		_ = wEnv.Close()
++		if err != nil {
++			return fmt.Errorf("Failed to pass the environment to forkexec: %w", err)
++		}
++
++		attachedPid = linux.ReadPid(rStatus)
++
++		return nil
++	})
++	if err == nil && !running {
++		err = errors.New("Instance is not running")
++	}
++
+ 	if err != nil {
+-		_ = cmd.Process.Kill()
+-		_ = cmd.Wait()
+-		return nil, fmt.Errorf("Failed to pass the environment to forkexec: %w", err)
++		// Have the attached child exit without running the command.
++		_ = wGate.Close()
++
++		if attachedPid > 0 {
++			_ = unix.Kill(attachedPid, unix.SIGKILL)
++		}
++
++		if cmd.Process != nil {
++			_ = cmd.Process.Kill()
++			_ = cmd.Wait()
++		}
++
++		return nil, err
+ 	}
+ 
+-	attachedPid := linux.ReadPid(rStatus)
+ 	if attachedPid <= 0 {
+ 		_ = cmd.Wait()
+ 		d.logger.Error("Failed to retrieve PID of executing child process")
+ 		return nil, errors.New("Failed to retrieve PID of executing child process")
+ 	}
+ 
++	// Let the command run.
++	_, err = wGate.Write([]byte{0})
++	if err != nil {
++		_ = unix.Kill(attachedPid, unix.SIGKILL)
++		_ = cmd.Wait()
++
++		return nil, err
++	}
++
+ 	d.logger.Debug("Retrieved PID of executing child process", logger.Ctx{"attachedPid": attachedPid})
+ 
+ 	d.state.Events.SendLifecycle(d.project.Name, lifecycle.InstanceExec.Event(d, logger.Ctx{"command": req.Command}))
+@@ -9022,6 +9081,12 @@ func (d *lxc) insertMountGo(source, target, fstype string, flags int, mntnsPID i
+ }
+ 
+ func (d *lxc) insertMountLXC(source, target, fstype string, flags int) error {
++	// Get the init PID
++	if d.InitPID() == -1 {
++		// Container isn't running
++		return errors.New("Can't insert mount into stopped container")
++	}
++
+ 	cname := project.Instance(d.Project().Name, d.Name())
+ 	configPath := filepath.Join(d.RunPath(), "lxc.conf")
+ 	if fstype == "" {
+@@ -9455,6 +9520,37 @@ func (d *lxc) LockExclusive() (*operationlock.InstanceOperation, error) {
+ 	return op, err
+ }
+ 
++// monitorQuery runs a liblxc query of the container's LXC monitor, returns false if the container isn't running.
++func (d *lxc) monitorQuery(query func() error) (bool, error) {
++	return lxcMonitorQuery(d.state.OS.LxcPath, project.Instance(d.Project().Name, d.Name()), query)
++}
++
++// monitorFd runs a liblxc query of the container's LXC monitor for a file descriptor.
++func (d *lxc) monitorFd(query func() (*os.File, error)) (*os.File, error) {
++	var f *os.File
++
++	running, err := d.monitorQuery(func() error {
++		var err error
++
++		f, err = query()
++
++		return err
++	})
++	if err == nil && !running {
++		err = errors.New("Instance is not running")
++	}
++
++	if err != nil {
++		if f != nil {
++			_ = f.Close()
++		}
++
++		return nil, err
++	}
++
++	return f, nil
++}
++
+ // InitPID returns PID of init process.
+ func (d *lxc) InitPID() int {
+ 	// Load the go-lxc struct
+@@ -9463,7 +9559,23 @@ func (d *lxc) InitPID() int {
+ 		return -1
+ 	}
+ 
+-	return cc.InitPid()
++	pid := -1
++
++	running, err := d.monitorQuery(func() error {
++		pid = cc.InitPid()
++
++		return nil
++	})
++	if err != nil {
++		d.logger.Warn("Failed getting the init PID from the LXC monitor", logger.Ctx{"err": err})
++		return -1
++	}
++
++	if !running {
++		return -1
++	}
++
++	return pid
+ }
+ 
+ // InitPidFd returns pidfd of init process.
+@@ -9474,7 +9586,7 @@ func (d *lxc) InitPidFd() (*os.File, error) {
+ 		return nil, err
+ 	}
+ 
+-	return cc.InitPidFd()
++	return d.monitorFd(cc.InitPidFd)
+ }
+ 
+ // DevptsFd returns dirfd of devpts mount.
+@@ -9487,7 +9599,7 @@ func (d *lxc) DevptsFd() (*os.File, error) {
+ 
+ 	defer d.release()
+ 
+-	return cc.DevptsFd()
++	return d.monitorFd(cc.DevptsFd)
+ }
+ 
+ // CurrentIdmap returns current IDMAP.
+diff --git a/internal/server/instance/drivers/driver_lxc_monitor.go b/internal/server/instance/drivers/driver_lxc_monitor.go
+new file mode 100644
+index 0000000000..567d723713
+--- /dev/null
++++ b/internal/server/instance/drivers/driver_lxc_monitor.go
+@@ -0,0 +1,91 @@
++package drivers
++
++import (
++	"errors"
++	"fmt"
++	"hash/fnv"
++	"os"
++	"time"
++
++	"golang.org/x/sys/unix"
++)
++
++// lxcCommandSocket returns the address of the command socket of a container's LXC monitor.
++func lxcCommandSocket(lxcPath string, name string) string {
++	path := lxcPath + "/" + name
++	addr := "@" + path + "/command"
++
++	// liblxc uses a hash of the path instead when the address would be longer than 106 bytes.
++	if len(addr) < 107 {
++		return addr
++	}
++
++	hash := fnv.New64a()
++	_, _ = hash.Write([]byte(path))
++
++	return fmt.Sprintf("@lxc/%016x/command", hash.Sum64())
++}
++
++// lxcMonitor returns the credentials of the LXC monitor, nil if there is none, or an error if another user listens.
++func lxcMonitor(lxcPath string, name string) (*unix.Ucred, error) {
++	addr := lxcCommandSocket(lxcPath, name)
++
++	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
++	if err != nil {
++		return nil, err
++	}
++
++	defer func() { _ = unix.Close(fd) }()
++
++	// Give a busy monitor up to 5 seconds to make room in its backlog, but never block on the listener.
++	for i := 0; ; i++ {
++		err = unix.Connect(fd, &unix.SockaddrUnix{Name: addr})
++		if !errors.Is(err, unix.EAGAIN) || i >= 500 {
++			break
++		}
++
++		time.Sleep(10 * time.Millisecond)
++	}
++
++	if err != nil {
++		if errors.Is(err, unix.ECONNREFUSED) {
++			return nil, nil
++		}
++
++		return nil, fmt.Errorf("Failed connecting to LXC command socket %q: %w", addr, err)
++	}
++
++	// An abstract socket can be bound by anyone, the peer credentials are those of whoever called listen().
++	cred, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
++	if err != nil {
++		return nil, fmt.Errorf("Failed getting the owner of LXC command socket %q: %w", addr, err)
++	}
++
++	if int(cred.Uid) != os.Geteuid() {
++		return nil, fmt.Errorf("LXC command socket %q is held by PID %d of user %d rather than by the LXC monitor", addr, cred.Pid, cred.Uid)
++	}
++
++	return cred, nil
++}
++
++// lxcMonitorQuery runs a liblxc query, returns false unless the same monitor holds the socket before and after.
++func lxcMonitorQuery(lxcPath string, name string, query func() error) (bool, error) {
++	before, err := lxcMonitor(lxcPath, name)
++	if err != nil || before == nil {
++		return false, err
++	}
++
++	err = query()
++	if err != nil {
++		return false, err
++	}
++
++	// liblxc opens its own connection, so make sure that it reached the monitor we've checked.
++	after, err := lxcMonitor(lxcPath, name)
++	if err != nil {
++		return false, err
++	}
++
++	// If the monitor went away, so did the container.
++	return after != nil && *after == *before, nil
++}
+diff --git a/internal/server/instance/instance_interface.go b/internal/server/instance/instance_interface.go
+index 79d7be914a..434fa01b87 100644
+--- a/internal/server/instance/instance_interface.go
++++ b/internal/server/instance/instance_interface.go
+@@ -217,6 +217,7 @@ type Container interface {
+ 	ConsoleLog(opts liblxc.ConsoleLogOptions) (string, error)
+ 	InsertSeccompUnixDevice(prefix string, m deviceConfig.Device, pid int) error
+ 	DevptsFd() (*os.File, error)
++	InitPidFd() (*os.File, error)
+ 	IdmappedStorage(path string, fstype string) idmap.StorageType
+ }
+ 

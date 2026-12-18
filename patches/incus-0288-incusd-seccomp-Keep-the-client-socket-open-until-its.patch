@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:37:55 -0500
+Subject: [PATCH] incusd/seccomp: Keep the client socket open until its
+ handlers are done
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 83703554e88633b98b5a37c04806f05352c3b231)
+---
+ internal/server/seccomp/seccomp.go | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/internal/server/seccomp/seccomp.go b/internal/server/seccomp/seccomp.go
+index 8418e29891..ecff14b70c 100644
+--- a/internal/server/seccomp/seccomp.go
++++ b/internal/server/seccomp/seccomp.go
+@@ -517,6 +517,7 @@ import (
+ 	"runtime"
+ 	"strconv"
+ 	"strings"
++	"sync"
+ 	"time"
+ 	"unsafe"
+ 
+@@ -1137,19 +1138,27 @@ func NewSeccompServer(s *state.State, path string, findPID func(pid int32, s *st
+ 					return
+ 				}
+ 
++				// Handlers respond on the raw descriptor, so only close it once they're all done.
++				var handlers sync.WaitGroup
++
++				defer func() {
++					_ = c.Close()
++					handlers.Wait()
++					_ = unixFile.Close()
++				}()
++
+ 				for {
+ 					siov := NewSeccompIovec(ucred)
+ 					bytes, err := siov.ReceiveSeccompIovec(int(unixFile.Fd()))
+ 					if err != nil {
+ 						logger.Debugf("Disconnected from seccomp socket after failed receive: pid=%v, err=%s", ucred.Pid, err)
+-						_ = c.Close()
+ 						return
+ 					}
+ 
+ 					if siov.IsValidSeccompIovec(bytes) {
+-						go func() { _ = server.HandleValid(int(unixFile.Fd()), siov, findPID) }()
++						handlers.Go(func() { _ = server.HandleValid(int(unixFile.Fd()), siov, findPID) })
+ 					} else {
+-						go server.HandleInvalid(int(unixFile.Fd()), siov)
++						handlers.Go(func() { server.HandleInvalid(int(unixFile.Fd()), siov) })
+ 					}
+ 				}
+ 			}()

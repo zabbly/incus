@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:25:45 -0500
+Subject: [PATCH] incusd/profiles: Check project restrictions before validating
+ a new profile
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 398a73b8921a64297c149a1b332f643f18b45022)
+---
+ cmd/incusd/api_internal.go | 27 +++++++++++++++++++++++++--
+ cmd/incusd/profiles.go     | 16 ++++++++--------
+ 2 files changed, 33 insertions(+), 10 deletions(-)
+
+diff --git a/cmd/incusd/api_internal.go b/cmd/incusd/api_internal.go
+index 2e7f6480f2..b600ae2af3 100644
+--- a/cmd/incusd/api_internal.go
++++ b/cmd/incusd/api_internal.go
+@@ -1010,6 +1010,19 @@ func internalImportFromBackup(ctx context.Context, s *state.State, projectName s
+ 		return err
+ 	}
+ 
++	// Check project restrictions and limits (before validating the values).
++	err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
++		return project.AllowInstanceCreation(tx, projectName, api.InstancesPost{
++			InstancePut: backupConf.Container.InstancePut,
++			Name:        backupConf.Container.Name,
++			Source:      api.InstanceSource{Type: "backup"},
++			Type:        instDBArgs.Type.ToAPI(),
++		})
++	})
++	if err != nil {
++		return err
++	}
++
+ 	_, instOp, cleanup, err := instance.CreateInternal(s, *instDBArgs, nil, true, true, false)
+ 	if err != nil {
+ 		return fmt.Errorf("Failed creating instance record: %w", err)
+@@ -1096,7 +1109,7 @@ func internalImportFromBackup(ctx context.Context, s *state.State, projectName s
+ 
+ 		internalImportRootDevicePopulate(instancePoolName, snap.Devices, snap.ExpandedDevices, profiles)
+ 
+-		_, snapInstOp, cleanup, err := instance.CreateInternal(s, db.InstanceArgs{
++		snapArgs := db.InstanceArgs{
+ 			Project:      projectName,
+ 			Architecture: arch,
+ 			BaseImage:    baseImage,
+@@ -1111,7 +1124,17 @@ func internalImportFromBackup(ctx context.Context, s *state.State, projectName s
+ 			Name:         snapInstName,
+ 			Profiles:     profiles,
+ 			Stateful:     snap.Stateful,
+-		}, nil, true, true, false)
++		}
++
++		// Check project restrictions (before validating the values).
++		err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
++			return project.AllowSnapshotImport(tx, projectName, snapArgs)
++		})
++		if err != nil {
++			return err
++		}
++
++		_, snapInstOp, cleanup, err := instance.CreateInternal(s, snapArgs, nil, true, true, false)
+ 		if err != nil {
+ 			return fmt.Errorf("Failed creating instance snapshot record %q: %w", snap.Name, err)
+ 		}
+diff --git a/cmd/incusd/profiles.go b/cmd/incusd/profiles.go
+index ac77bf8ba3..36bc3cace4 100644
+--- a/cmd/incusd/profiles.go
++++ b/cmd/incusd/profiles.go
+@@ -391,6 +391,14 @@ func profilesPost(d *Daemon, r *http.Request) response.Response {
+ 		return response.BadRequest(fmt.Errorf("Invalid profile name: %w", err))
+ 	}
+ 
++	// Check project restrictions and limits (before validating the values).
++	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
++		return project.AllowProfileCreation(tx, p.Name, req)
++	})
++	if err != nil {
++		return response.SmartError(err)
++	}
++
+ 	err = instance.ValidConfig(d.os, req.Config, false, instancetype.Any)
+ 	if err != nil {
+ 		return response.BadRequest(err)
+@@ -402,14 +410,6 @@ func profilesPost(d *Daemon, r *http.Request) response.Response {
+ 		return response.BadRequest(err)
+ 	}
+ 
+-	// Check project restrictions and limits.
+-	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+-		return project.AllowProfileCreation(tx, p.Name, req)
+-	})
+-	if err != nil {
+-		return response.SmartError(err)
+-	}
+-
+ 	// Update DB entry.
+ 	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 		// Re-check in the transaction doing the write, as the project may have changed since.

@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:32:23 -0500
+Subject: [PATCH] incusd/instance/qemu: Limit the size of the agent
+ certificates and only accept an EC client key
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 8cf149a6a03795217c1bf5f3dce206c2f7eb86eb)
+---
+ .../server/instance/drivers/driver_qemu.go    | 49 +++++++++++++++++--
+ 1 file changed, 45 insertions(+), 4 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 0c6abda8fd..9c69a64614 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -139,6 +139,9 @@ const qemuMountTag9pMaxLength = 25
+ // qemuMountTagPrefix is the prefix used for QEMU mount tags for directory shares.
+ const qemuMountTagPrefix = "incus_"
+ 
++// qemuAgentCertMaxSize is the maximum size of an agent certificate or key file.
++const qemuAgentCertMaxSize = 64 * 1024
++
+ // qemuSparseUSBPorts is the amount of sparse USB ports for VMs.
+ // 4 are reserved, and the other 4 can be used for any USB device.
+ const qemuSparseUSBPorts = 8
+@@ -751,22 +754,28 @@ func (d *qemu) generateAgentCert() (string, string, string, string, error) {
+ 	}
+ 
+ 	// Read all the files
+-	agentCert, err := os.ReadFile(agentCertFile)
++	agentCert, err := readAgentCertFile(agentCertFile)
++	if err != nil {
++		return "", "", "", "", err
++	}
++
++	agentKey, err := readAgentCertFile(agentKeyFile)
+ 	if err != nil {
+ 		return "", "", "", "", err
+ 	}
+ 
+-	agentKey, err := os.ReadFile(agentKeyFile)
++	clientCert, err := readAgentCertFile(clientCertFile)
+ 	if err != nil {
+ 		return "", "", "", "", err
+ 	}
+ 
+-	clientCert, err := os.ReadFile(clientCertFile)
++	clientKey, err := readAgentCertFile(clientKeyFile)
+ 	if err != nil {
+ 		return "", "", "", "", err
+ 	}
+ 
+-	clientKey, err := os.ReadFile(clientKeyFile)
++	// Existing files may have come with an image or backup.
++	err = validateAgentClientKey(clientKey)
+ 	if err != nil {
+ 		return "", "", "", "", err
+ 	}
+@@ -774,6 +783,38 @@ func (d *qemu) generateAgentCert() (string, string, string, string, error) {
+ 	return string(agentCert), string(agentKey), string(clientCert), string(clientKey), nil
+ }
+ 
++// readAgentCertFile reads an agent certificate or key file, refusing oversized ones.
++func readAgentCertFile(path string) ([]byte, error) {
++	f, err := os.Open(path)
++	if err != nil {
++		return nil, err
++	}
++
++	defer func() { _ = f.Close() }()
++
++	content, err := io.ReadAll(localUtil.MaxBytesReader(f, qemuAgentCertMaxSize))
++	if err != nil {
++		return nil, fmt.Errorf("Failed reading %q: %w", path, err)
++	}
++
++	return content, nil
++}
++
++// validateAgentClientKey only accepts the kind of key we generate (EC) as loading others can be very expensive.
++func validateAgentClientKey(key []byte) error {
++	block, _ := pem.Decode(key)
++	if block == nil || block.Type != "EC PRIVATE KEY" {
++		return errors.New("Agent client key isn't an EC private key")
++	}
++
++	_, err := x509.ParseECPrivateKey(block.Bytes)
++	if err != nil {
++		return fmt.Errorf("Invalid agent client key: %w", err)
++	}
++
++	return nil
++}
++
+ // Freeze freezes the instance.
+ func (d *qemu) Freeze() error {
+ 	// Connect to the monitor.

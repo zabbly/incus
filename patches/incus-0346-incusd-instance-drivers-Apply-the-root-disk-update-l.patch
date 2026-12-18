@@ -1,0 +1,268 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:52:32 -0500
+Subject: [PATCH] incusd/instance/drivers: Apply the root disk update last
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A resize can't be reverted, so run it once nothing else can fail.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 88d2f532b725c043788c007dddf5994d9ee7f39e)
+---
+ .../server/instance/drivers/driver_common.go  | 60 +++++++++++++------
+ .../server/instance/drivers/driver_lxc.go     |  8 ++-
+ .../server/instance/drivers/driver_qemu.go    | 37 +++++++-----
+ 3 files changed, 71 insertions(+), 34 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_common.go b/internal/server/instance/drivers/driver_common.go
+index eb5e29ca41..3f76bcf4d5 100644
+--- a/internal/server/instance/drivers/driver_common.go
++++ b/internal/server/instance/drivers/driver_common.go
+@@ -1448,22 +1448,25 @@ func (d *common) validateRestore(source instance.Instance) error {
+ }
+ 
+ // devicesUpdate applies device changes to an instance.
+-func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfig.Devices, addDevices deviceConfig.Devices, updateDevices deviceConfig.Devices, oldExpandedDevices deviceConfig.Devices, instanceRunning bool, userRequested bool) error {
++// The root disk update is returned as a function for the caller to run last, as a resize can't be reverted.
++func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfig.Devices, addDevices deviceConfig.Devices, updateDevices deviceConfig.Devices, oldExpandedDevices deviceConfig.Devices, instanceRunning bool, userRequested bool) (func() error, error) {
+ 	reverter := revert.New()
+ 	defer reverter.Fail()
+ 
+ 	dm, ok := inst.(deviceManager)
+ 	if !ok {
+-		return errors.New("Instance is not compatible with deviceManager interface")
++		return nil, errors.New("Instance is not compatible with deviceManager interface")
+ 	}
+ 
++	var rootDisk device.Device
++
+ 	// The root disk device can't be detached from a running instance, so reject any change
+ 	// that would require it to be removed and re-created.
+ 	if instanceRunning {
+ 		for name, devConfig := range removeDevices {
+ 			_, recreated := addDevices[name]
+ 			if recreated && internalInstance.IsRootDiskDevice(devConfig) {
+-				return fmt.Errorf("Cannot apply changes to root disk device %q while the instance is running", name)
++				return nil, fmt.Errorf("Cannot apply changes to root disk device %q while the instance is running", name)
+ 			}
+ 		}
+ 	}
+@@ -1486,13 +1489,13 @@ func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfi
+ 			if instanceRunning {
+ 				err = dm.deviceStop(dev, instanceRunning, "")
+ 				if err != nil {
+-					return fmt.Errorf("Failed to stop device %q: %w", dev.Name(), err)
++					return nil, fmt.Errorf("Failed to stop device %q: %w", dev.Name(), err)
+ 				}
+ 			}
+ 
+ 			err = d.deviceRemove(dev, instanceRunning, true)
+ 			if err != nil && !errors.Is(err, device.ErrUnsupportedDevType) {
+-				return fmt.Errorf("Failed to remove device %q: %w", dev.Name(), err)
++				return nil, fmt.Errorf("Failed to remove device %q: %w", dev.Name(), err)
+ 			}
+ 		}
+ 
+@@ -1501,7 +1504,7 @@ func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfi
+ 		// this device (as its an actual removal or a device type change).
+ 		err = d.deviceVolatileReset(entry.Name, entry.Config, addDevices[entry.Name])
+ 		if err != nil {
+-			return fmt.Errorf("Failed to reset volatile data for device %q: %w", entry.Name, err)
++			return nil, fmt.Errorf("Failed to reset volatile data for device %q: %w", entry.Name, err)
+ 		}
+ 	}
+ 
+@@ -1518,12 +1521,12 @@ func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfi
+ 				// Clear any volatile key that could have been set during validation.
+ 				_ = d.deviceVolatileReset(entry.Name, entry.Config, nil)
+ 
+-				return fmt.Errorf("Failed add validation for device %q: %w", entry.Name, err)
++				return nil, fmt.Errorf("Failed add validation for device %q: %w", entry.Name, err)
+ 			}
+ 
+ 			// The root disk can't be skipped as its config would be recorded without being applied.
+ 			if internalInstance.IsRootDiskDevice(entry.Config) {
+-				return fmt.Errorf("Failed add validation for device %q: %w", entry.Name, err)
++				return nil, fmt.Errorf("Failed add validation for device %q: %w", entry.Name, err)
+ 			}
+ 
+ 			// If update is non-user requested (i.e from a snapshot restore), there's nothing we can
+@@ -1536,7 +1539,7 @@ func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfi
+ 		err = d.deviceAdd(dev, instanceRunning)
+ 		if err != nil {
+ 			if userRequested {
+-				return fmt.Errorf("Failed to add device %q: %w", dev.Name(), err)
++				return nil, fmt.Errorf("Failed to add device %q: %w", dev.Name(), err)
+ 			}
+ 
+ 			// If update is non-user requested (i.e from a snapshot restore), there's nothing we can
+@@ -1549,24 +1552,21 @@ func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfi
+ 		if instanceRunning {
+ 			err = dev.PreStartCheck()
+ 			if err != nil {
+-				return fmt.Errorf("Failed pre-start check for device %q: %w", dev.Name(), err)
++				return nil, fmt.Errorf("Failed pre-start check for device %q: %w", dev.Name(), err)
+ 			}
+ 
+ 			_, err := dm.deviceStart(dev, instanceRunning)
+ 			if err != nil && !errors.Is(err, device.ErrUnsupportedDevType) {
+-				return fmt.Errorf("Failed to start device %q: %w", dev.Name(), err)
++				return nil, fmt.Errorf("Failed to start device %q: %w", dev.Name(), err)
+ 			}
+ 
+ 			reverter.Add(func() { _ = dm.deviceStop(dev, instanceRunning, "") })
+ 		}
+ 
+-		// For the root disk, call Update as its size may change.
++		// For the root disk, have Update called last as its size may change.
+ 		// Update will invoke applyQuota, which resizes the disk if necessary.
+ 		if internalInstance.IsRootDiskDevice(dev.Config()) {
+-			err = dev.Update(oldExpandedDevices, instanceRunning)
+-			if err != nil {
+-				return fmt.Errorf("Failed to update device %q: %w", dev.Name(), err)
+-			}
++			rootDisk = dev
+ 		}
+ 	}
+ 
+@@ -1580,7 +1580,7 @@ func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfi
+ 
+ 			// The root disk can't be skipped as its config would be recorded without being applied.
+ 			if userRequested || internalInstance.IsRootDiskDevice(entry.Config) {
+-				return fmt.Errorf("Failed update validation for device %q: %w", entry.Name, err)
++				return nil, fmt.Errorf("Failed update validation for device %q: %w", entry.Name, err)
+ 			}
+ 
+ 			// If update is non-user requested (i.e from a snapshot restore), there's nothing we can
+@@ -1611,15 +1611,37 @@ func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfi
+ 			continue
+ 		}
+ 
++		// The root disk gets updated last.
++		if internalInstance.IsRootDiskDevice(dev.Config()) {
++			rootDisk = dev
++
++			continue
++		}
++
+ 		err = dev.Update(oldExpandedDevices, instanceRunning)
+ 		if err != nil {
+-			return fmt.Errorf("Failed to update device %q: %w", dev.Name(), err)
++			return nil, fmt.Errorf("Failed to update device %q: %w", dev.Name(), err)
+ 		}
+ 	}
+ 
++	// Keep the revert steps around in case the root disk update fails.
++	cleanup := reverter.Clone()
+ 	reverter.Success()
+ 
+-	return nil
++	return func() error {
++		if rootDisk == nil {
++			return nil
++		}
++
++		err := rootDisk.Update(oldExpandedDevices, instanceRunning)
++		if err != nil {
++			cleanup.Fail()
++
++			return fmt.Errorf("Failed to update device %q: %w", rootDisk.Name(), err)
++		}
++
++		return nil
++	}, nil
+ }
+ 
+ // devicesRemove runs device removal function for each device.
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 3b86274380..71ab9dd523 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -5478,7 +5478,7 @@ func (d *lxc) Update(args db.InstanceArgs, userRequested bool) error {
+ 	isRunning := d.IsRunning()
+ 
+ 	// Use the device interface to apply update changes.
+-	err = d.devicesUpdate(d, removeDevices, addDevices, updateDevices, oldExpandedDevices, isRunning, userRequested)
++	rootDiskUpdate, err := d.devicesUpdate(d, removeDevices, addDevices, updateDevices, oldExpandedDevices, isRunning, userRequested)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -5851,6 +5851,12 @@ func (d *lxc) Update(args db.InstanceArgs, userRequested bool) error {
+ 		}
+ 	}
+ 
++	// Update the root disk last as a resize can't be reverted if something else fails.
++	err = rootDiskUpdate()
++	if err != nil {
++		return err
++	}
++
+ 	// Finally, apply the changes to the database
+ 	err = d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 		// Snapshots should update only their descriptions and expiry date.
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 4e95fb3bd7..5a29ac9ae9 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -7822,7 +7822,7 @@ func (d *qemu) Update(args db.InstanceArgs, userRequested bool) error {
+ 	isRunning := d.IsRunning()
+ 
+ 	// Use the device interface to apply update changes.
+-	err = d.devicesUpdate(d, removeDevices, addDevices, updateDevices, oldExpandedDevices, isRunning, userRequested)
++	rootDiskUpdate, err := d.devicesUpdate(d, removeDevices, addDevices, updateDevices, oldExpandedDevices, isRunning, userRequested)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -7979,21 +7979,24 @@ func (d *qemu) Update(args db.InstanceArgs, userRequested bool) error {
+ 	d.ClearLimitsCPUNodes(changedConfig)
+ 
+ 	if d.architectureSupportsUEFI(d.architecture) && (slices.Contains(changedConfig, "security.secureboot") || slices.Contains(changedConfig, "security.csm")) {
+-		// setupNvram() requires instance's config volume to be mounted.
+-		// The easiest way to detect that is to check if instance is running.
+-		// TODO: extend storage API to be able to check if volume is already mounted?
+-		if !isRunning {
+-			// Mount the instance's config volume.
+-			_, err := d.mount()
+-			if err != nil {
+-				return err
+-			}
++		// The instance gets unmounted again right away as its root disk can't be resized while in use.
++		err = func() error {
++			// setupNvram() requires instance's config volume to be mounted.
++			// The easiest way to detect that is to check if instance is running.
++			// TODO: extend storage API to be able to check if volume is already mounted?
++			if !isRunning {
++				// Mount the instance's config volume.
++				_, err := d.mount()
++				if err != nil {
++					return err
++				}
+ 
+-			defer logger.WarnOnError(d.unmount, "Failed to unmount instance")
+-		}
++				defer logger.WarnOnError(d.unmount, "Failed to unmount instance")
++			}
+ 
+-		// Re-generate the NVRAM.
+-		err = d.setupNvram()
++			// Re-generate the NVRAM.
++			return d.setupNvram()
++		}()
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -8007,6 +8010,12 @@ func (d *qemu) Update(args db.InstanceArgs, userRequested bool) error {
+ 		}
+ 	}
+ 
++	// Update the root disk last as a resize can't be reverted if something else fails.
++	err = rootDiskUpdate()
++	if err != nil {
++		return err
++	}
++
+ 	// Finally, apply the changes to the database.
+ 	err = d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 		// Snapshots should update only their descriptions and expiry date.

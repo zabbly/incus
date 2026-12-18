@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Wed, 9 Dec 2026 23:52:28 -0500
+Subject: [PATCH] incusd/forksyscall: Run sched_setscheduler from within the
+ caller's PID namespace
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 818a2a685572f161e72ba7810919db294ab330b2)
+---
+ cmd/incusd/main_forksyscall.go     | 25 +++++++++++++++++++++++--
+ internal/server/seccomp/seccomp.go |  6 +++---
+ 2 files changed, 26 insertions(+), 5 deletions(-)
+
+diff --git a/cmd/incusd/main_forksyscall.go b/cmd/incusd/main_forksyscall.go
+index ed1da24899..68db9df3e6 100644
+--- a/cmd/incusd/main_forksyscall.go
++++ b/cmd/incusd/main_forksyscall.go
+@@ -722,8 +722,29 @@ static void sched_setscheduler_emulate(void)
+ 	if (!incus_cap_is_set(caps, CAP_SYS_NICE, CAP_EFFECTIVE))
+ 		_exit(EXIT_FAILURE);
+ 
+-	if (switch_pidns && !change_namespaces(pidfd, ns_fd, CLONE_NEWPID))
+-		_exit(EXIT_FAILURE);
++	if (switch_pidns) {
++		pid_t pid_child;
++
++		if (!change_namespaces(pidfd, ns_fd, CLONE_NEWPID))
++			_exit(EXIT_FAILURE);
++
++		// Only a child gets to run in the PID namespace we attached to.
++		pid_child = fork();
++		if (pid_child < 0)
++			_exit(EXIT_FAILURE);
++
++		if (pid_child == 0) {
++			if (sched_setscheduler(pid_target, policy, &param))
++				_exit(EXIT_FAILURE);
++
++			_exit(EXIT_SUCCESS);
++		}
++
++		if (wait_for_pid(pid_child) != 0)
++			_exit(EXIT_FAILURE);
++
++		return;
++	}
+ 
+ 	if (sched_setscheduler(pid_target, policy, &param))
+ 		_exit(EXIT_FAILURE);
+diff --git a/internal/server/seccomp/seccomp.go b/internal/server/seccomp/seccomp.go
+index c0817c9cd4..ccd2b41ca1 100644
+--- a/internal/server/seccomp/seccomp.go
++++ b/internal/server/seccomp/seccomp.go
+@@ -1783,6 +1783,9 @@ func (srv *Server) HandleSchedSetschedulerSyscall(c Instance, siov *Iovec) int {
+ 		args.switchPidns = 1
+ 	}
+ 
++	// int policy
++	args.policy = C.int(siov.req.data.args[1])
++
+ 	// error out if policy < 0
+ 	if args.policy < 0 {
+ 		ctx["syscall_continue"] = "true"
+@@ -1790,9 +1793,6 @@ func (srv *Server) HandleSchedSetschedulerSyscall(c Instance, siov *Iovec) int {
+ 		return 0
+ 	}
+ 
+-	// int policy
+-	args.policy = C.int(siov.req.data.args[1])
+-
+ 	schedParamArgs := C.struct_sched_param{}
+ 	_, err = C.pread(C.int(siov.memFd), unsafe.Pointer(&schedParamArgs), C.INCUS_SCHED_PARAM_SIZE, C.off_t(siov.req.data.args[2]))
+ 	if err != nil {

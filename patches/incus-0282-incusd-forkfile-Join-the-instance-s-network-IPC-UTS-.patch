@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:28:51 -0500
+Subject: [PATCH] incusd/forkfile: Join the instance's network, IPC, UTS and
+ cgroup namespaces
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 90b84293a16362b9c3866160a348f64ed7317a17)
+---
+ cmd/incusd/main_forkfile.go | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/cmd/incusd/main_forkfile.go b/cmd/incusd/main_forkfile.go
+index 68131643b9..0ad4dc9510 100644
+--- a/cmd/incusd/main_forkfile.go
++++ b/cmd/incusd/main_forkfile.go
+@@ -79,6 +79,19 @@ void forkfile(void)
+ 		if (in_same_namespace(getpid(), ns_fd, "user") > 0)
+ 			setns_flags |= CLONE_NEWUSER;
+ 
++		// Parts of /proc follow the namespaces of the reader, so join those too.
++		if (in_same_namespace(getpid(), ns_fd, "net") > 0)
++			setns_flags |= CLONE_NEWNET;
++
++		if (in_same_namespace(getpid(), ns_fd, "ipc") > 0)
++			setns_flags |= CLONE_NEWIPC;
++
++		if (in_same_namespace(getpid(), ns_fd, "uts") > 0)
++			setns_flags |= CLONE_NEWUTS;
++
++		if (in_same_namespace(getpid(), ns_fd, "cgroup") > 0)
++			setns_flags |= CLONE_NEWCGROUP;
++
+ 		if (!change_namespaces(pidfd, ns_fd, setns_flags)) {
+ 			error("error: setns");
+ 			_exit(1);

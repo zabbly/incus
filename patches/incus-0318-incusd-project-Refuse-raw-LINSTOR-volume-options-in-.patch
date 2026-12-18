@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:32:27 -0500
+Subject: [PATCH] incusd/project: Refuse raw LINSTOR volume options in
+ restricted projects
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 757963f721568c7f4d7093935fc27a8e55e0bc03)
+---
+ cmd/incusd/storage_volumes.go          | 16 +++++++++++
+ internal/server/project/permissions.go | 40 ++++++++++++++++++++------
+ internal/server/storage/backend.go     | 10 +++----
+ 3 files changed, 53 insertions(+), 13 deletions(-)
+
+diff --git a/cmd/incusd/storage_volumes.go b/cmd/incusd/storage_volumes.go
+index 413cd3fc23..ed39c634be 100644
+--- a/cmd/incusd/storage_volumes.go
++++ b/cmd/incusd/storage_volumes.go
+@@ -2543,6 +2543,14 @@ func storagePoolVolumePut(d *Daemon, r *http.Request) response.Response {
+ 			}
+ 		}
+ 	case db.StoragePoolVolumeTypeContainer, db.StoragePoolVolumeTypeVM:
++		// Check if project restrictions are honored.
++		err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
++			return project.AllowVolumeConfig(tx, projectName, poolName, req.Config, dbVolume.Config)
++		})
++		if err != nil {
++			return response.SmartError(err)
++		}
++
+ 		inst, err := instance.LoadByProjectAndName(s, projectName, dbVolume.Name)
+ 		if err != nil {
+ 			return response.SmartError(err)
+@@ -2717,6 +2725,14 @@ func storagePoolVolumePatch(d *Daemon, r *http.Request) response.Response {
+ 		}
+ 	}
+ 
++	// Possibly check if project limits are honored.
++	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
++		return project.AllowVolumeUpdate(tx, projectName, poolName, volumeName, req, dbVolume.Config)
++	})
++	if err != nil {
++		return response.SmartError(err)
++	}
++
+ 	// Use an empty operation for this sync response to pass the requestor
+ 	op := &operations.Operation{}
+ 	op.SetRequestor(r)
+diff --git a/internal/server/project/permissions.go b/internal/server/project/permissions.go
+index a710efd69b..c7fb6a995e 100644
+--- a/internal/server/project/permissions.go
++++ b/internal/server/project/permissions.go
+@@ -1369,15 +1369,37 @@ func allowInstanceUpdate(tx *db.ClusterTx, projectName, instanceName string, ins
+ }
+ 
+ // checkRestrictedVolumeConfig returns an error if a restricted project attempts to set
+-// low-level volume options that are passed to filesystem tooling running as root.
++// low-level volume options that are passed to filesystem or storage tooling running as root.
+ // Such projects may only use the pool's configured default or keep the volume's current value.
+ func checkRestrictedVolumeConfig(tx *db.ClusterTx, info *projectInfo, poolName string, config map[string]string, currentConfig map[string]string) error {
+ 	if !util.IsTrue(info.Project.Config["restricted"]) {
+ 		return nil
+ 	}
+ 
+-	value := config["block.create_options"]
+-	if value == "" || value == currentConfig["block.create_options"] {
++	// Find the low-level options being changed.
++	changed := map[string]string{}
++	for key, value := range config {
++		if key != "block.create_options" && !strings.HasPrefix(key, "linstor.raw.") {
++			continue
++		}
++
++		currentValue, ok := currentConfig[key]
++		if (ok && value == currentValue) || (key == "block.create_options" && value == "") {
++			continue
++		}
++
++		changed[key] = value
++	}
++
++	// Raw LINSTOR properties can't be removed either.
++	for key := range currentConfig {
++		_, ok := config[key]
++		if !ok && strings.HasPrefix(key, "linstor.raw.") {
++			changed[key] = ""
++		}
++	}
++
++	if len(changed) == 0 {
+ 		return nil
+ 	}
+ 
+@@ -1386,16 +1408,18 @@ func checkRestrictedVolumeConfig(tx *db.ClusterTx, info *projectInfo, poolName s
+ 		return err
+ 	}
+ 
+-	if value != pool.Config["volume.block.create_options"] {
+-		return errors.New(`Storage volume option "block.create_options" cannot be set in a restricted project`)
++	for key, value := range changed {
++		if value == "" || value != pool.Config["volume."+key] {
++			return fmt.Errorf("Storage volume option %q cannot be set in a restricted project", key)
++		}
+ 	}
+ 
+ 	return nil
+ }
+ 
+ // AllowVolumeConfig returns an error if any project-specific restriction is
+-// violated by the effective config of a volume being created.
+-func AllowVolumeConfig(tx *db.ClusterTx, projectName string, poolName string, config map[string]string) error {
++// violated by the effective config of a volume being created or updated.
++func AllowVolumeConfig(tx *db.ClusterTx, projectName string, poolName string, config map[string]string, currentConfig map[string]string) error {
+ 	info, err := fetchProject(tx, projectName, true)
+ 	if err != nil {
+ 		return err
+@@ -1405,7 +1429,7 @@ func AllowVolumeConfig(tx *db.ClusterTx, projectName string, poolName string, co
+ 		return nil
+ 	}
+ 
+-	return checkRestrictedVolumeConfig(tx, info, poolName, config, nil)
++	return checkRestrictedVolumeConfig(tx, info, poolName, config, currentConfig)
+ }
+ 
+ // hasDiskLimit returns whether the project sets limits.disk or a pool-specific disk limit.
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index ccad627abd..be30644355 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -643,7 +643,7 @@ func (b *backend) applyInstanceRootDiskInitialValues(inst instance.Instance, vol
+ 
+ 	// Check project restrictions against the resulting volume config.
+ 	return b.state.DB.Cluster.Transaction(b.state.ShutdownCtx, func(ctx context.Context, tx *db.ClusterTx) error {
+-		return project.AllowVolumeConfig(tx, inst.Project().Name, b.name, volConfig)
++		return project.AllowVolumeConfig(tx, inst.Project().Name, b.name, volConfig, nil)
+ 	})
+ }
+ 
+@@ -887,7 +887,7 @@ func (b *backend) CreateInstanceFromBackup(srcBackup backup.Info, srcData io.Rea
+ 
+ 	// Check project restrictions against the volume config from the backup.
+ 	err = b.state.DB.Cluster.Transaction(b.state.ShutdownCtx, func(ctx context.Context, tx *db.ClusterTx) error {
+-		return project.AllowVolumeConfig(tx, srcBackup.Project, b.name, volumeConfig)
++		return project.AllowVolumeConfig(tx, srcBackup.Project, b.name, volumeConfig, nil)
+ 	})
+ 	if err != nil {
+ 		return nil, nil, err
+@@ -1523,7 +1523,7 @@ func (b *backend) RefreshCustomVolume(projectName string, srcProjectName string,
+ 
+ 	// Check project restrictions against the effective config.
+ 	err = b.state.DB.Cluster.Transaction(b.state.ShutdownCtx, func(ctx context.Context, tx *db.ClusterTx) error {
+-		return project.AllowVolumeConfig(tx, projectName, b.name, config)
++		return project.AllowVolumeConfig(tx, projectName, b.name, config, nil)
+ 	})
+ 	if err != nil {
+ 		return err
+@@ -2401,7 +2401,7 @@ func (b *backend) CreateInstanceFromMigration(inst instance.Instance, conn io.Re
+ 
+ 		// Check project restrictions against the volume config from the source.
+ 		err = b.state.DB.Cluster.Transaction(b.state.ShutdownCtx, func(ctx context.Context, tx *db.ClusterTx) error {
+-			return project.AllowVolumeConfig(tx, inst.Project().Name, b.name, volumeConfig)
++			return project.AllowVolumeConfig(tx, inst.Project().Name, b.name, volumeConfig, nil)
+ 		})
+ 		if err != nil {
+ 			return err
+@@ -5711,7 +5711,7 @@ func (b *backend) CreateCustomVolumeFromCopy(projectName string, srcProjectName
+ 
+ 	// Check project restrictions against the effective config.
+ 	err = b.state.DB.Cluster.Transaction(b.state.ShutdownCtx, func(ctx context.Context, tx *db.ClusterTx) error {
+-		return project.AllowVolumeConfig(tx, projectName, b.name, config)
++		return project.AllowVolumeConfig(tx, projectName, b.name, config, nil)
+ 	})
+ 	if err != nil {
+ 		return err

@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:22:54 -0500
+Subject: [PATCH] incusd/device/disk: Build VM config drives in a new scratch
+ directory
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 408d7c68c855c9f81c45034aa3ebc434822813de)
+---
+ internal/server/device/disk.go | 18 ++++++++----------
+ 1 file changed, 8 insertions(+), 10 deletions(-)
+
+diff --git a/internal/server/device/disk.go b/internal/server/device/disk.go
+index 8366c801e7..93d2ada7f9 100644
+--- a/internal/server/device/disk.go
++++ b/internal/server/device/disk.go
+@@ -3469,9 +3469,6 @@ func (d *disk) generateVMAgentDrive() (string, error) {
+ 	diskISOGenerateMu.Lock()
+ 	defer diskISOGenerateMu.Unlock()
+ 
+-	scratchDir := filepath.Join(d.inst.DevicesPath(), linux.PathNameEncode(d.name))
+-	defer logger.WarnOnError(func() error { return os.RemoveAll(scratchDir) }, "Failed to remove scratch directory")
+-
+ 	// Check we have the mkisofs or genisoimage tool available.
+ 	var mkisofsPath string
+ 	var err error
+@@ -3483,12 +3480,14 @@ func (d *disk) generateVMAgentDrive() (string, error) {
+ 		}
+ 	}
+ 
+-	// Create agent drive dir.
+-	err = os.MkdirAll(scratchDir, 0o100)
++	// Create agent drive dir (always a new one so it can't be another device's path).
++	scratchDir, err := os.MkdirTemp(d.inst.DevicesPath(), "iso.")
+ 	if err != nil {
+ 		return "", err
+ 	}
+ 
++	defer logger.WarnOnError(func() error { return os.RemoveAll(scratchDir) }, "Failed to remove scratch directory")
++
+ 	// Copy the instance config data over.
+ 	configPath := filepath.Join(d.inst.Path(), "config")
+ 	_, err = rsync.LocalCopy(configPath, scratchDir, "", false)
+@@ -3552,21 +3551,20 @@ func (d *disk) generateVMConfigDrive() (string, error) {
+ 	diskISOGenerateMu.Lock()
+ 	defer diskISOGenerateMu.Unlock()
+ 
+-	scratchDir := filepath.Join(d.inst.DevicesPath(), linux.PathNameEncode(d.name))
+-	defer logger.WarnOnError(func() error { return os.RemoveAll(scratchDir) }, "Failed to remove scratch directory")
+-
+ 	// Check we have the mkisofs tool available.
+ 	mkisofsPath, err := exec.LookPath("mkisofs")
+ 	if err != nil {
+ 		return "", err
+ 	}
+ 
+-	// Create config drive dir.
+-	err = os.MkdirAll(scratchDir, 0o100)
++	// Create config drive dir (always a new one so it can't be another device's path).
++	scratchDir, err := os.MkdirTemp(d.inst.DevicesPath(), "iso.")
+ 	if err != nil {
+ 		return "", err
+ 	}
+ 
++	defer logger.WarnOnError(func() error { return os.RemoveAll(scratchDir) }, "Failed to remove scratch directory")
++
+ 	instanceConfig := d.inst.ExpandedConfig()
+ 
+ 	// Use an empty vendor-data file if no custom vendor-data supplied.

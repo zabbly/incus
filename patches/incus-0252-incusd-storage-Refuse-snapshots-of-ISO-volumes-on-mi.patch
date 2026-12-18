@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:34:30 -0500
+Subject: [PATCH] incusd/storage: Refuse snapshots of ISO volumes on migration
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 20a2b3329c71335131c7f333c9a4d19e424d1fb6)
+---
+ internal/server/storage/backend.go             | 8 +++++++-
+ internal/server/storage/drivers/generic_vfs.go | 8 ++++----
+ 2 files changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index 48c4c07865..1e54c1108b 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -6125,6 +6125,12 @@ func (b *backend) CreateCustomVolumeFromMigration(projectName string, conn io.Re
+ 
+ 	defer volOpUnlock()
+ 
++	// Don't let the source send snapshots for content types that don't support them.
++	contentType := drivers.ContentType(args.ContentType)
++	if len(args.Snapshots) > 0 && contentType != drivers.ContentTypeFS && contentType != drivers.ContentTypeBlock {
++		return fmt.Errorf("Volume of content type %q does not support snapshots", contentType)
++	}
++
+ 	var volumeConfig map[string]string
+ 
+ 	// Check if the volume exists in database.
+@@ -6147,7 +6153,7 @@ func (b *backend) CreateCustomVolumeFromMigration(projectName string, conn io.Re
+ 
+ 	// Check if the volume exists on storage.
+ 	volStorageName := project.StorageVolume(projectName, args.Name)
+-	vol := b.GetVolume(drivers.VolumeTypeCustom, drivers.ContentType(args.ContentType), volStorageName, volumeConfig)
++	vol := b.GetVolume(drivers.VolumeTypeCustom, contentType, volStorageName, volumeConfig)
+ 	volExists, err := b.driver.HasVolume(vol)
+ 	if err != nil {
+ 		return err
+diff --git a/internal/server/storage/drivers/generic_vfs.go b/internal/server/storage/drivers/generic_vfs.go
+index 991696ba0f..9a3b634a2e 100644
+--- a/internal/server/storage/drivers/generic_vfs.go
++++ b/internal/server/storage/drivers/generic_vfs.go
+@@ -273,14 +273,14 @@ func genericVFSMigrateVolume(d Driver, s *state.State, vol Volume, conn io.ReadW
+ 
+ 		// Send snapshot to target (ensure local snapshot volume is mounted if needed).
+ 		err = snapshot.MountTask(func(mountPath string, op *operations.Operation) error {
+-			if vol.contentType != ContentTypeBlock || vol.volType != VolumeTypeCustom {
++			if !IsContentBlock(vol.contentType) || vol.volType != VolumeTypeCustom {
+ 				err := sendFSVol(snapshot, conn, mountPath)
+ 				if err != nil {
+ 					return err
+ 				}
+ 			}
+ 
+-			if vol.IsVMBlock() || (vol.contentType == ContentTypeBlock && vol.volType == VolumeTypeCustom) {
++			if vol.IsVMBlock() || (IsContentBlock(vol.contentType) && vol.volType == VolumeTypeCustom) {
+ 				err = sendBlockVol(snapshot, conn)
+ 				if err != nil {
+ 					return err
+@@ -430,7 +430,7 @@ func genericVFSCreateVolumeFromMigration(d Driver, initVolume func(vol Volume) (
+ 
+ 			snapVol := NewVolume(d, d.Name(), vol.volType, vol.contentType, fullSnapshotName, vol.config, vol.poolConfig)
+ 
+-			if snapVol.contentType != ContentTypeBlock || snapVol.volType != VolumeTypeCustom { // Receive the filesystem snapshot first (as it is sent first).
++			if !IsContentBlock(snapVol.contentType) || snapVol.volType != VolumeTypeCustom { // Receive the filesystem snapshot first (as it is sent first).
+ 				err = recvFSVol(snapVol.name, conn, path)
+ 				if err != nil {
+ 					return err
+@@ -438,7 +438,7 @@ func genericVFSCreateVolumeFromMigration(d Driver, initVolume func(vol Volume) (
+ 			}
+ 
+ 			// Receive the block snapshot next (if needed).
+-			if vol.IsVMBlock() || (vol.contentType == ContentTypeBlock && vol.volType == VolumeTypeCustom) {
++			if vol.IsVMBlock() || (IsContentBlock(vol.contentType) && vol.volType == VolumeTypeCustom) {
+ 				err = recvBlockVol(snapVol.name, conn, pathBlock)
+ 				if err != nil {
+ 					return err

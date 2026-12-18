@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Thu, 3 Dec 2026 01:17:18 -0500
+Subject: [PATCH] incus: Filter shell syntax out of completions
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+This addresses GHSA-294g-rpgw-rff8 (CVE-2026-135366) and GHSA-g3v3-3jg9-gxh7 (CVE-2026-135362)
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 49235c824efe66309d29d81da5c18a9f6b53e803)
+---
+ cmd/incus/completion.go | 41 ++++++++++++++++++++++++++++++++++++++++-
+ cmd/incus/main.go       |  3 +++
+ 2 files changed, 43 insertions(+), 1 deletion(-)
+
+diff --git a/cmd/incus/completion.go b/cmd/incus/completion.go
+index 87446b2bc4..8c99673bec 100644
+--- a/cmd/incus/completion.go
++++ b/cmd/incus/completion.go
+@@ -7,6 +7,7 @@ import (
+ 	"path/filepath"
+ 	"regexp"
+ 	"strings"
++	"unicode"
+ 
+ 	"github.com/spf13/cobra"
+ 
+@@ -14,6 +15,44 @@ import (
+ 	"github.com/lxc/incus/v7/shared/api"
+ )
+ 
++// cmpSafe drops the completions that a shell could interpret as syntax.
++func cmpSafe(results []string) []string {
++	safe := make([]string, 0, len(results))
++	for _, result := range results {
++		valid := true
++		for _, r := range result {
++			if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("-_.:/@+=,%~ ", r) {
++				continue
++			}
++
++			valid = false
++			break
++		}
++
++		if valid {
++			safe = append(safe, result)
++		}
++	}
++
++	return safe
++}
++
++// cmpWrap filters the argument completions of a command and its sub-commands.
++func cmpWrap(cmd *cobra.Command) {
++	fn := cmd.ValidArgsFunction
++	if fn != nil {
++		cmd.ValidArgsFunction = func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
++			results, directive := fn(cmd, args, toComplete)
++
++			return cmpSafe(results), directive
++		}
++	}
++
++	for _, sub := range cmd.Commands() {
++		cmpWrap(sub)
++	}
++}
++
+ func (g *cmdGlobal) cmpClusterGroupNames(toComplete string) ([]string, cobra.ShellCompDirective) {
+ 	var results []string
+ 	cmpDirectives := cobra.ShellCompDirectiveNoFileComp
+@@ -1062,7 +1101,7 @@ func (g *cmdGlobal) cmpProjectNames(remoteArg string) ([]string, cobra.ShellComp
+ 		return nil, cobra.ShellCompDirectiveError
+ 	}
+ 
+-	return projects, cobra.ShellCompDirectiveNoFileComp
++	return cmpSafe(projects), cobra.ShellCompDirectiveNoFileComp
+ }
+ 
+ // cmpTargetProjectNames provides project names for --target-project, using the remote of the last positional argument (the destination when typed).
+diff --git a/cmd/incus/main.go b/cmd/incus/main.go
+index 2f5df61c6a..b47ad0b4cb 100644
+--- a/cmd/incus/main.go
++++ b/cmd/incus/main.go
+@@ -384,6 +384,9 @@ Custom commands can be defined through aliases, use "incus alias" to control tho
+ 	cli.AddBoolFlag(app.Flags(), &globalCmd.flagHelpAll, "all|a", i18n.G("Show less common commands"))
+ 	cli.AddBoolFlag(help.Flags(), &globalCmd.flagHelpAll, "all|a", i18n.G("Show less common commands"))
+ 
++	// Never hand shell syntax coming from a server to the completion scripts.
++	cmpWrap(app)
++
+ 	return app, &globalCmd, nil
+ }
+ 

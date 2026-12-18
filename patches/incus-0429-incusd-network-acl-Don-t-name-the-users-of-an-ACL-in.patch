@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:55:40 -0500
+Subject: [PATCH] incusd/network/acl: Don't name the users of an ACL in update
+ errors
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 9a408f21188f0f1a3ac4a3d102e9c2053ce9ae22)
+---
+ internal/server/network/acl/driver_common.go | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/internal/server/network/acl/driver_common.go b/internal/server/network/acl/driver_common.go
+index e047da04c6..b069c54c87 100644
+--- a/internal/server/network/acl/driver_common.go
++++ b/internal/server/network/acl/driver_common.go
+@@ -641,11 +641,12 @@ func (d *common) validateFirewallUsage(config *api.NetworkACLPut) error {
+ 			continue
+ 		}
+ 
++		// Don't name the user of the ACL, the client may not be allowed to see it.
+ 		if aclNet.DeviceName != "" {
+-			return fmt.Errorf("ACL is used by device %q of instance %q: %w", aclNet.DeviceName, aclNet.InstanceName, firewallErr)
++			return fmt.Errorf("ACL is used by a bridged NIC: %w", firewallErr)
+ 		}
+ 
+-		return fmt.Errorf("ACL is used by network %q: %w", aclNet.Name, firewallErr)
++		return fmt.Errorf("ACL is used by a bridge network: %w", firewallErr)
+ 	}
+ 
+ 	return nil

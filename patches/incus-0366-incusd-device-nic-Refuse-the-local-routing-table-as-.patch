@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:45:07 -0500
+Subject: [PATCH] incusd/device/nic: Refuse the local routing table as host
+ table
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit d302e547aee3d65cfecbb1acce8559f78de7a4f8)
+---
+ doc/config_options.txt                      |  4 ++++
+ internal/server/device/nic.go               | 21 +++++++++++++++++++--
+ internal/server/device/nic_ipvlan.go        |  4 ++++
+ internal/server/device/nic_routed.go        |  8 ++++++--
+ internal/server/metadata/configuration.json |  8 ++++----
+ 5 files changed, 37 insertions(+), 8 deletions(-)
+
+diff --git a/doc/config_options.txt b/doc/config_options.txt
+index 8853d3942c..b4c3d16db9 100644
+--- a/doc/config_options.txt
++++ b/doc/config_options.txt
+@@ -917,6 +917,7 @@ With VMs, this option supports mounting file system disk devices and paths withi
+ ```{config:option} ipv4.host_table devices-nic_ipvlan
+ :shortdesc: "The custom policy routing table ID to add IPv4 static routes to (in addition to the main routing table)"
+ :type: "integer"
++The `local` routing table (255) cannot be used.
+ 
+ ```
+ 
+@@ -936,6 +937,7 @@ With VMs, this option supports mounting file system disk devices and paths withi
+ ```{config:option} ipv6.host_table devices-nic_ipvlan
+ :shortdesc: "The custom policy routing table ID to add IPv6 static routes to (in addition to the main routing table)"
+ :type: "integer"
++The `local` routing table (255) cannot be used.
+ 
+ ```
+ 
+@@ -1642,6 +1644,7 @@ The custom policy routing table ID to add IPv4 static routes to (in addition to
+ :default: "254"
+ :shortdesc: "Comma-delimited list of routing tables IDs to add IPv4 static routes to"
+ :type: "string"
++The `local` routing table (255) cannot be used.
+ 
+ ```
+ 
+@@ -1689,6 +1692,7 @@ The custom policy routing table ID to add IPv6 static routes to (in addition to
+ :default: "254"
+ :shortdesc: "Comma-delimited list of routing tables IDs to add IPv6 static routes to"
+ :type: "string"
++The `local` routing table (255) cannot be used.
+ 
+ ```
+ 
+diff --git a/internal/server/device/nic.go b/internal/server/device/nic.go
+index b79f290d85..31beb83115 100644
+--- a/internal/server/device/nic.go
++++ b/internal/server/device/nic.go
+@@ -5,8 +5,11 @@ import (
+ 	"fmt"
+ 	"maps"
+ 	"slices"
++	"strconv"
+ 	"strings"
+ 
++	"golang.org/x/sys/unix"
++
+ 	deviceConfig "github.com/lxc/incus/v7/internal/server/device/config"
+ 	"github.com/lxc/incus/v7/internal/server/instance"
+ 	"github.com/lxc/incus/v7/internal/server/instance/instancetype"
+@@ -53,8 +56,8 @@ func nicValidationRules(requiredFields []string, optionalFields []string, instCo
+ 		"ipv6.gateway":                         networkValidGateway,
+ 		"ipv4.host_address":                    validate.Optional(validate.IsNetworkAddressV4),
+ 		"ipv6.host_address":                    validate.Optional(validate.IsNetworkAddressV6),
+-		"ipv4.host_table":                      validate.Optional(validate.IsUint32),
+-		"ipv6.host_table":                      validate.Optional(validate.IsUint32),
++		"ipv4.host_table":                      validate.Optional(validate.IsUint32, nicValidHostTable),
++		"ipv6.host_table":                      validate.Optional(validate.IsUint32, nicValidHostTable),
+ 		"queue.discipline":                     validate.Optional(validate.IsOneOf("codel", "fq", "fq_codel", "pfifo", "pfifo_fast", "sfq")),
+ 		"queue.discipline.attach":              validate.Optional(validate.IsOneOf("root", "queue")),
+ 		"queue.tx.length":                      validate.Optional(validate.IsUint32),
+@@ -130,6 +133,20 @@ func nicHasAutoGateway(value string) bool {
+ 	return false
+ }
+ 
++// nicValidHostTable refuses the kernel's local routing table, which holds the host's own addresses.
++func nicValidHostTable(value string) error {
++	tableID, err := strconv.ParseInt(value, 10, 64)
++	if err != nil {
++		return fmt.Errorf("Invalid routing table ID %q", value)
++	}
++
++	if tableID == unix.RT_TABLE_LOCAL {
++		return fmt.Errorf("Routing table %d is reserved for the host's own addresses", tableID)
++	}
++
++	return nil
++}
++
+ // nicAddressIP returns the IP portion of an address that may be in CIDR form.
+ func nicAddressIP(value string) string {
+ 	addr, _, found := strings.Cut(value, "/")
+diff --git a/internal/server/device/nic_ipvlan.go b/internal/server/device/nic_ipvlan.go
+index b73051f2aa..0f6cf7c5fa 100644
+--- a/internal/server/device/nic_ipvlan.go
++++ b/internal/server/device/nic_ipvlan.go
+@@ -89,6 +89,8 @@ func (d *nicIPVLAN) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 		// gendoc:generate(entity=devices, group=nic_ipvlan, key=ipv4.host_table)
+ 		//
++		// The `local` routing table (255) cannot be used.
++		//
+ 		// ---
+ 		//  type: integer
+ 		//  shortdesc: The custom policy routing table ID to add IPv4 static routes to (in addition to the main routing table)
+@@ -96,6 +98,8 @@ func (d *nicIPVLAN) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 		// gendoc:generate(entity=devices, group=nic_ipvlan, key=ipv6.host_table)
+ 		//
++		// The `local` routing table (255) cannot be used.
++		//
+ 		// ---
+ 		//  type: integer
+ 		//  shortdesc: The custom policy routing table ID to add IPv6 static routes to (in addition to the main routing table)
+diff --git a/internal/server/device/nic_routed.go b/internal/server/device/nic_routed.go
+index 207149b5de..aa74400302 100644
+--- a/internal/server/device/nic_routed.go
++++ b/internal/server/device/nic_routed.go
+@@ -271,6 +271,8 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 		// gendoc:generate(entity=devices, group=nic_routed, key=ipv4.host_tables)
+ 		//
++		// The `local` routing table (255) cannot be used.
++		//
+ 		// ---
+ 		//  type: string
+ 		//  default: 254
+@@ -279,6 +281,8 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 		// gendoc:generate(entity=devices, group=nic_routed, key=ipv6.host_tables)
+ 		//
++		// The `local` routing table (255) cannot be used.
++		//
+ 		// ---
+ 		//  type: string
+ 		//  default: 254
+@@ -359,8 +363,8 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 	//  shortdesc: Whether to probe the parent network for IP address availability
+ 	rules["ipv6.neighbor_probe"] = validate.Optional(validate.IsBool)
+ 
+-	rules["ipv4.host_tables"] = validate.Optional(validate.IsListOf(validate.IsInRange(0, 255)))
+-	rules["ipv6.host_tables"] = validate.Optional(validate.IsListOf(validate.IsInRange(0, 255)))
++	rules["ipv4.host_tables"] = validate.Optional(validate.IsListOf(validate.And(validate.IsInRange(0, 255), nicValidHostTable)))
++	rules["ipv6.host_tables"] = validate.Optional(validate.IsListOf(validate.And(validate.IsInRange(0, 255), nicValidHostTable)))
+ 	rules["gvrp"] = validate.Optional(validate.IsBool)
+ 	rules["vrf"] = validate.Optional(validate.IsAny)
+ 
+diff --git a/internal/server/metadata/configuration.json b/internal/server/metadata/configuration.json
+index 269ca3d681..3e0f991c29 100644
+--- a/internal/server/metadata/configuration.json
++++ b/internal/server/metadata/configuration.json
+@@ -1013,7 +1013,7 @@
+ 					},
+ 					{
+ 						"ipv4.host_table": {
+-							"longdesc": "",
++							"longdesc": "The `local` routing table (255) cannot be used.\n",
+ 							"shortdesc": "The custom policy routing table ID to add IPv4 static routes to (in addition to the main routing table)",
+ 							"type": "integer"
+ 						}
+@@ -1035,7 +1035,7 @@
+ 					},
+ 					{
+ 						"ipv6.host_table": {
+-							"longdesc": "",
++							"longdesc": "The `local` routing table (255) cannot be used.\n",
+ 							"shortdesc": "The custom policy routing table ID to add IPv6 static routes to (in addition to the main routing table)",
+ 							"type": "integer"
+ 						}
+@@ -1846,7 +1846,7 @@
+ 					{
+ 						"ipv4.host_tables": {
+ 							"default": "254",
+-							"longdesc": "",
++							"longdesc": "The `local` routing table (255) cannot be used.\n",
+ 							"shortdesc": "Comma-delimited list of routing tables IDs to add IPv4 static routes to",
+ 							"type": "string"
+ 						}
+@@ -1899,7 +1899,7 @@
+ 					{
+ 						"ipv6.host_tables": {
+ 							"default": "254",
+-							"longdesc": "",
++							"longdesc": "The `local` routing table (255) cannot be used.\n",
+ 							"shortdesc": "Comma-delimited list of routing tables IDs to add IPv6 static routes to",
+ 							"type": "string"
+ 						}

@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:21:49 -0500
+Subject: [PATCH] incus-user: Use the daemon socket found at startup for user
+ setup
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b2f78ca1ddce36396eed635983c6c470bcfd1756)
+---
+ cmd/incus-user/proxy.go  |  2 +-
+ cmd/incus-user/server.go | 10 +++++-----
+ 2 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/cmd/incus-user/proxy.go b/cmd/incus-user/proxy.go
+index 19392e4b51..3638a78e33 100644
+--- a/cmd/incus-user/proxy.go
++++ b/cmd/incus-user/proxy.go
+@@ -102,7 +102,7 @@ func proxyConnection(conn *net.UnixConn, serverUnixPath string) {
+ 	}()
+ 
+ 	// Check if the user was setup.
+-	err = serverEnsureUser(creds.Uid)
++	err = serverEnsureUser(creds.Uid, serverUnixPath)
+ 	if err != nil {
+ 		log.Errorf("Failed to setup new user: %v", err)
+ 		return
+diff --git a/cmd/incus-user/server.go b/cmd/incus-user/server.go
+index 82b5ff3d25..9e2cb355df 100644
+--- a/cmd/incus-user/server.go
++++ b/cmd/incus-user/server.go
+@@ -188,7 +188,7 @@ func serverUserIsSetup(uid uint32) bool {
+ }
+ 
+ // serverEnsureUser sets up the user if needed, sharing one check and setup between concurrent connections of a user.
+-func serverEnsureUser(uid uint32) error {
++func serverEnsureUser(uid uint32, serverUnixPath string) error {
+ 	_, err, _ := setupGroup.Do(fmt.Sprintf("%d", uid), func() (any, error) {
+ 		if serverUserIsSetup(uid) {
+ 			return nil, nil
+@@ -200,13 +200,13 @@ func serverEnsureUser(uid uint32) error {
+ 
+ 		logger.Infof("Setting up for uid %d", uid)
+ 
+-		return nil, serverSetupUser(uid)
++		return nil, serverSetupUser(uid, serverUnixPath)
+ 	})
+ 
+ 	return err
+ }
+ 
+-func serverSetupUser(uid uint32) error {
++func serverSetupUser(uid uint32, serverUnixPath string) error {
+ 	projectName := fmt.Sprintf("user-%d", uid)
+ 	networkName := fmt.Sprintf("incusbr-%d", uid)
+ 	if len(networkName) > 15 {
+@@ -247,8 +247,8 @@ func serverSetupUser(uid uint32) error {
+ 		}
+ 	}
+ 
+-	// Connect to the daemon.
+-	client, err := incus.ConnectIncusUnix("", nil)
++	// Connect to the daemon (a new lookup could return our own socket).
++	client, err := incus.ConnectIncusUnix(serverUnixPath, nil)
+ 	if err != nil {
+ 		return fmt.Errorf("Unable to connect to the daemon: %w", err)
+ 	}

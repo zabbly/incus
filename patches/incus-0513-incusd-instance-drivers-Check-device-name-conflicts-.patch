@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:32:58 -0500
+Subject: [PATCH] incusd/instance/drivers: Check device name conflicts by
+ prefix lookup
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 3f51d1a2fe8551cde47ae6a489c24e551b4104e4)
+---
+ internal/server/instance/drivers/load.go | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/internal/server/instance/drivers/load.go b/internal/server/instance/drivers/load.go
+index 3d3f3cd22e..942254a15a 100644
+--- a/internal/server/instance/drivers/load.go
++++ b/internal/server/instance/drivers/load.go
+@@ -3,7 +3,6 @@ package drivers
+ import (
+ 	"errors"
+ 	"fmt"
+-	"slices"
+ 	"sync"
+ 
+ 	internalInstance "github.com/lxc/incus/v7/internal/instance"
+@@ -89,12 +88,13 @@ func validDevices(s *state.State, p api.Project, instanceType instancetype.Type,
+ 		project:         p,
+ 	}
+ 
+-	var checkedDevices []string
++	checkedDevices := map[string]struct{}{}
+ 
+ 	checkDevices := func(devices deviceConfig.Devices, expanded bool) error {
+ 		// Check each device individually using the device package.
+ 		for deviceName, devConf := range devices {
+-			if expanded && slices.Contains(checkedDevices, deviceName) {
++			_, checked := checkedDevices[deviceName]
++			if expanded && checked {
+ 				continue // Don't check the device twice if present in both local and expanded.
+ 			}
+ 
+@@ -116,7 +116,7 @@ func validDevices(s *state.State, p api.Project, instanceType instancetype.Type,
+ 				return fmt.Errorf("Device validation failed for %q: %w", deviceName, err)
+ 			}
+ 
+-			checkedDevices = append(checkedDevices, deviceName)
++			checkedDevices[deviceName] = struct{}{}
+ 		}
+ 
+ 		return nil

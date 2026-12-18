@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:31:40 -0500
+Subject: [PATCH] shared/subprocess: Bound the command line read when matching
+ a process
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit ec39098f712d9373d72a8b4ff46d7a7c21486d95)
+---
+ shared/subprocess/proc.go | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/shared/subprocess/proc.go b/shared/subprocess/proc.go
+index 6320c3062c..752caacb4d 100644
+--- a/shared/subprocess/proc.go
++++ b/shared/subprocess/proc.go
+@@ -121,7 +121,20 @@ func (p *Process) matches() bool {
+ 	}
+ 
+ 	// Fall back to comparing the command line for files written by older versions.
+-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", p.PID))
++	// Read no more than a matching command line can hold (a full path and our arguments).
++	limit := int64(4096 + 1)
++	for _, arg := range p.Args {
++		limit += int64(len(arg) + 1)
++	}
++
++	f, err := os.Open(fmt.Sprintf("/proc/%d/cmdline", p.PID))
++	if err != nil {
++		return false
++	}
++
++	defer func() { _ = f.Close() }()
++
++	data, err := io.ReadAll(io.LimitReader(f, limit))
+ 	if err != nil {
+ 		return false
+ 	}

@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:47:04 -0500
+Subject: [PATCH] incusd/device/disk: Only store the changed volume config keys
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4882d72b5c65b35a8d0ccb5295047ac925804d17)
+---
+ internal/server/device/disk.go              | 48 ++++++++++-----------
+ internal/server/device/disk_initial_copy.go |  7 +--
+ 2 files changed, 24 insertions(+), 31 deletions(-)
+
+diff --git a/internal/server/device/disk.go b/internal/server/device/disk.go
+index adb986ae7a..5697fadb73 100644
+--- a/internal/server/device/disk.go
++++ b/internal/server/device/disk.go
+@@ -6,6 +6,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"io/fs"
++	"maps"
+ 	"net/http"
+ 	"os"
+ 	"os/exec"
+@@ -2671,6 +2672,20 @@ func (d *disk) localSourceOpen(srcPath string) (*os.File, error) {
+ 	return f, nil
+ }
+ 
++// storagePoolVolumeConfigSet sets the given config keys on a volume, reloading it so concurrent changes are kept.
++func (d *disk) storagePoolVolumeConfigSet(projectName string, volumeName string, volumeType int, changes map[string]string) error {
++	return d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
++		dbVolume, err := tx.GetStoragePoolVolume(ctx, d.pool.ID(), projectName, volumeType, volumeName, true)
++		if err != nil {
++			return err
++		}
++
++		maps.Copy(dbVolume.Config, changes)
++
++		return tx.UpdateStoragePoolVolume(ctx, projectName, volumeName, volumeType, d.pool.ID(), dbVolume.Description, dbVolume.Config)
++	})
++}
++
+ func (d *disk) storagePoolVolumeAttachShift(projectName, poolName, volumeName string, volumeType int, remapPath string) error {
+ 	var err error
+ 	var dbVolume *db.StorageVolume
+@@ -2727,8 +2742,6 @@ func (d *disk) storagePoolVolumeAttachShift(projectName, poolName, volumeName st
+ 		}
+ 	}
+ 
+-	poolVolumePut.Config["volatile.idmap.next"] = nextJSONMap
+-
+ 	if !nextIdmap.Equals(lastIdmap) {
+ 		d.logger.Debug("Shifting storage volume")
+ 
+@@ -2830,11 +2843,10 @@ func (d *disk) storagePoolVolumeAttachShift(projectName, poolName, volumeName st
+ 		return err
+ 	}
+ 
+-	// Update last idmap.
+-	poolVolumePut.Config["volatile.idmap.last"] = jsonIdmap
+-
+-	err = d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+-		return tx.UpdateStoragePoolVolume(ctx, projectName, volumeName, volumeType, d.pool.ID(), poolVolumePut.Description, poolVolumePut.Config)
++	// Only update the idmap keys, the rest of the config may have changed during the shift.
++	err = d.storagePoolVolumeConfigSet(projectName, volumeName, volumeType, map[string]string{
++		"volatile.idmap.next": nextJSONMap,
++		"volatile.idmap.last": jsonIdmap,
+ 	})
+ 	if err != nil {
+ 		return err
+@@ -3754,33 +3766,19 @@ func (d *disk) updateDependentConfig() (func() error, error) {
+ 			}
+ 		}
+ 
+-		poolVolumePut := dbVolume.Writable()
+-		poolVolumePut.Config["dependent"] = d.config["dependent"]
+-
+-		err = d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+-			return tx.UpdateStoragePoolVolume(ctx, storageProjectName, volName, db.StoragePoolVolumeTypeCustom, d.pool.ID(), poolVolumePut.Description, poolVolumePut.Config)
+-		})
++		err = d.storagePoolVolumeConfigSet(storageProjectName, volName, db.StoragePoolVolumeTypeCustom, map[string]string{"dependent": d.config["dependent"]})
+ 		if err != nil {
+ 			return nil, err
+ 		}
+ 	}
+ 
+ 	cleanup := func() error {
+-		poolVolumePut := dbVolume.Writable()
++		oldDependent := "true"
+ 		if util.IsTrue(d.config["dependent"]) {
+-			poolVolumePut.Config["dependent"] = ""
+-		} else {
+-			poolVolumePut.Config["dependent"] = "true"
+-		}
+-
+-		err = d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+-			return tx.UpdateStoragePoolVolume(ctx, storageProjectName, volName, db.StoragePoolVolumeTypeCustom, d.pool.ID(), poolVolumePut.Description, poolVolumePut.Config)
+-		})
+-		if err != nil {
+-			return err
++			oldDependent = ""
+ 		}
+ 
+-		return nil
++		return d.storagePoolVolumeConfigSet(storageProjectName, volName, db.StoragePoolVolumeTypeCustom, map[string]string{"dependent": oldDependent})
+ 	}
+ 
+ 	return cleanup, nil
+diff --git a/internal/server/device/disk_initial_copy.go b/internal/server/device/disk_initial_copy.go
+index c93704dc6f..12e5df94dd 100644
+--- a/internal/server/device/disk_initial_copy.go
++++ b/internal/server/device/disk_initial_copy.go
+@@ -116,12 +116,7 @@ func (d *disk) initialCopy(volMountPath string) error {
+ 	}
+ 
+ 	// Record the copy so it never happens again for this volume.
+-	poolVolumePut := dbVolume.Writable()
+-	poolVolumePut.Config["volatile.initial.copied"] = "true"
+-
+-	err = d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+-		return tx.UpdateStoragePoolVolume(ctx, storageProjectName, volName, db.StoragePoolVolumeTypeCustom, d.pool.ID(), poolVolumePut.Description, poolVolumePut.Config)
+-	})
++	err = d.storagePoolVolumeConfigSet(storageProjectName, volName, db.StoragePoolVolumeTypeCustom, map[string]string{"volatile.initial.copied": "true"})
+ 	if err != nil {
+ 		return fmt.Errorf("Failed recording initial copy on volume %q: %w", volName, err)
+ 	}

@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Mon, 14 Dec 2026 11:04:36 -0500
+Subject: [PATCH] incusd/project: Forbid NIC VLAN options in restricted
+ projects
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+---
+ cmd/incusd/api_project.go                   | 3 ++-
+ doc/config_options.txt                      | 3 ++-
+ internal/server/metadata/configuration.json | 2 +-
+ internal/server/project/permissions.go      | 9 +++++++++
+ 4 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/cmd/incusd/api_project.go b/cmd/incusd/api_project.go
+index 2c2da4d8f1..8d2ebbc7b4 100644
+--- a/cmd/incusd/api_project.go
++++ b/cmd/incusd/api_project.go
+@@ -2059,7 +2059,8 @@ func projectValidateConfig(s *state.State, config map[string]string) error {
+ 		// - When set to `managed`, this option allows using network devices only if `network=` is set.
+ 		// - When set to `allow`, there is no restriction on which network devices can be used.
+ 		//
+-		// Unless set to `allow`, the `host_name` option of network devices can't be set.
++		// Unless set to `allow`, the `host_name`, `vlan`, `vlan.tagged` and `vlan.ingress` options of network devices can't be set
++		// (`vlan` remains available to nested OVN network devices).
+ 		// ---
+ 		//  type: string
+ 		//  defaultdesc: `managed`
+diff --git a/doc/config_options.txt b/doc/config_options.txt
+index bf775eff8c..2a5ed47cc3 100644
+--- a/doc/config_options.txt
++++ b/doc/config_options.txt
+@@ -5233,7 +5233,8 @@ Possible values are `allow`, `block`, or `managed`.
+ - When set to `managed`, this option allows using network devices only if `network=` is set.
+ - When set to `allow`, there is no restriction on which network devices can be used.
+ 
+-Unless set to `allow`, the `host_name` option of network devices can't be set.
++Unless set to `allow`, the `host_name`, `vlan`, `vlan.tagged` and `vlan.ingress` options of network devices can't be set
++(`vlan` remains available to nested OVN network devices).
+ ```
+ 
+ ```{config:option} restricted.devices.pci project-restricted
+diff --git a/internal/server/metadata/configuration.json b/internal/server/metadata/configuration.json
+index 2c78214c09..5604cd9999 100644
+--- a/internal/server/metadata/configuration.json
++++ b/internal/server/metadata/configuration.json
+@@ -5842,7 +5842,7 @@
+ 					{
+ 						"restricted.devices.nic": {
+ 							"defaultdesc": "`managed`",
+-							"longdesc": "Possible values are `allow`, `block`, or `managed`.\n\n- When set to `block`, this option prevents using all network devices.\n- When set to `managed`, this option allows using network devices only if `network=` is set.\n- When set to `allow`, there is no restriction on which network devices can be used.\n\nUnless set to `allow`, the `host_name` option of network devices can't be set.",
++							"longdesc": "Possible values are `allow`, `block`, or `managed`.\n\n- When set to `block`, this option prevents using all network devices.\n- When set to `managed`, this option allows using network devices only if `network=` is set.\n- When set to `allow`, there is no restriction on which network devices can be used.\n\nUnless set to `allow`, the `host_name`, `vlan`, `vlan.tagged` and `vlan.ingress` options of network devices can't be set\n(`vlan` remains available to nested OVN network devices).",
+ 							"shortdesc": "Which network devices can be used",
+ 							"type": "string"
+ 						}
+diff --git a/internal/server/project/permissions.go b/internal/server/project/permissions.go
+index 84a0da2620..3b0438cf6d 100644
+--- a/internal/server/project/permissions.go
++++ b/internal/server/project/permissions.go
+@@ -1020,6 +1020,15 @@ func checkRestrictions(project api.Project, instances []api.Instance, profiles [
+ 					return errors.New("Setting the host interface name is forbidden")
+ 				}
+ 
++				// VLANs on a shared network aren't the project's to pick (nested OVN NICs are their own).
++				if restrictionValue != "allow" && device["nested"] == "" {
++					for _, key := range []string{"vlan", "vlan.tagged", "vlan.ingress"} {
++						if device[key] != "" {
++							return fmt.Errorf("Setting %q on network devices is forbidden", key)
++						}
++					}
++				}
++
+ 				// Check if the NIC's parent/network setting is allowed based on the
+ 				// restricted.devices.nic and restricted.networks.access settings.
+ 				if device["network"] != "" {

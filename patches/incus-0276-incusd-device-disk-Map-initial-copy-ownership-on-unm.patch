@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:44:37 -0500
+Subject: [PATCH] incusd/device/disk: Map initial copy ownership on unmapped
+ volumes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b0065c38609f15deebda92c20dc5b1a87d02aa5b)
+---
+ internal/server/device/disk_initial_copy.go | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/internal/server/device/disk_initial_copy.go b/internal/server/device/disk_initial_copy.go
+index 7f5f4f34f4..c93704dc6f 100644
+--- a/internal/server/device/disk_initial_copy.go
++++ b/internal/server/device/disk_initial_copy.go
+@@ -137,9 +137,9 @@ func (d *disk) initialCopyIDMapper(c instance.Container, volConfig map[string]st
+ 		return nil, err
+ 	}
+ 
+-	// On-disk idmap of the volume (empty when unshifted or using idmapped mounts).
++	// On-disk idmap of the volume (empty when unshifted or using idmapped mounts), unmapped volumes hold host IDs.
+ 	var dstIdmap *idmap.Set
+-	if util.IsFalseOrEmpty(volConfig["security.unmapped"]) && util.IsFalseOrEmpty(volConfig["security.shifted"]) {
++	if util.IsFalseOrEmpty(volConfig["security.shifted"]) {
+ 		dstIdmap, err = c.NextIdmap()
+ 		if err != nil {
+ 			return nil, err

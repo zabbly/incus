@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:24:57 -0500
+Subject: [PATCH] incusd/instance/lxc: Don't block on a FIFO at /run or at a
+ template target
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 1cc94a3ade47c2b9fb77c1b980c7f614191c9c4b)
+---
+ .../server/instance/drivers/driver_lxc.go     | 23 ++++++++++++++++---
+ 1 file changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index baa9567036..3f01f8110d 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -2783,12 +2783,17 @@ func (d *lxc) startCommon() (string, []func() error, error) {
+ 		// Mount /run as a tmpfs if it isn't already mounted and the image's /run is empty.
+ 		if !slices.Contains(lxcMounts, "/run") {
+ 			runEmpty := true
+-			runDir, err := rootfsRoot.Open("run")
++
++			// Only open a directory, anything else (such as a FIFO) could block.
++			runDir, err := rootfsRoot.OpenFile("run", os.O_RDONLY|unix.O_DIRECTORY, 0)
+ 			if err == nil {
+ 				names, _ := runDir.Readdirnames(1)
+ 				runEmpty = len(names) == 0
+ 
+ 				_ = runDir.Close()
++			} else if errors.Is(err, unix.ENOTDIR) {
++				// Can't mount over something that isn't a directory.
++				runEmpty = false
+ 			}
+ 
+ 			if runEmpty {
+@@ -8021,11 +8026,23 @@ func (d *lxc) templateApplyNow(trigger instance.TemplateTrigger) error {
+ 					return nil
+ 				}
+ 
+-				// Open the existing file
+-				w, err = dir.OpenFile(name, os.O_WRONLY|os.O_TRUNC, 0)
++				// Open the existing file (without blocking on a FIFO).
++				w, err = dir.OpenFile(name, os.O_WRONLY|os.O_TRUNC|unix.O_NONBLOCK, 0)
+ 				if err != nil {
+ 					return fmt.Errorf("Failed to create template file: %w", err)
+ 				}
++
++				// Only write to regular files.
++				targetInfo, err := w.Stat()
++				if err != nil {
++					_ = w.Close()
++					return fmt.Errorf("Failed to check template file: %w", err)
++				}
++
++				if !targetInfo.Mode().IsRegular() {
++					_ = w.Close()
++					return fmt.Errorf("Template target %q isn't a regular file", tplPath)
++				}
+ 			} else {
+ 				// UID and GID
+ 				fileUID := int64(0)

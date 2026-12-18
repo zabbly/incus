@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:30:14 -0500
+Subject: [PATCH] shared/idmap: Parse raw.idmap ranges as 32-bit IDs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit a78d74f296c24ece887deb30ad93949dc0ba9338)
+---
+ shared/idmap/entry.go    |  5 +++++
+ shared/idmap/set_load.go | 14 ++++++++------
+ shared/idmap/set_test.go | 42 ++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 55 insertions(+), 6 deletions(-)
+
+diff --git a/shared/idmap/entry.go b/shared/idmap/entry.go
+index 7704462610..1054efea39 100644
+--- a/shared/idmap/entry.go
++++ b/shared/idmap/entry.go
+@@ -83,6 +83,11 @@ func (e *Entry) HostIDsCoveredBy(allowedHostUIDs []Entry, allowedHostGIDs []Entr
+ 		return false // This is an invalid idmap entry.
+ 	}
+ 
++	// Negative, empty or wrapping ranges can't be covered by anything.
++	if e.HostID < 0 || e.MapRange <= 0 || e.HostID+e.MapRange < e.HostID {
++		return false
++	}
++
+ 	isUIDAllowed := false
+ 
+ 	if e.IsUID {
+diff --git a/shared/idmap/set_load.go b/shared/idmap/set_load.go
+index 37403b5107..cc29df19bf 100644
+--- a/shared/idmap/set_load.go
++++ b/shared/idmap/set_load.go
+@@ -53,23 +53,25 @@ func NewSetFromIncusIDMap(value string) (*Set, error) {
+ 			return -1, -1, fmt.Errorf("Invalid ID map range: %s", r)
+ 		}
+ 
+-		base, err := strconv.ParseInt(entries[0], 10, 64)
++		// The kernel uses 32-bit IDs, anything larger would get truncated when the map is applied.
++		base, err := strconv.ParseUint(entries[0], 10, 32)
+ 		if err != nil {
+ 			return -1, -1, err
+ 		}
+ 
+-		size := int64(1)
++		end := base
+ 		if len(entries) > 1 {
+-			size, err = strconv.ParseInt(entries[1], 10, 64)
++			end, err = strconv.ParseUint(entries[1], 10, 32)
+ 			if err != nil {
+ 				return -1, -1, err
+ 			}
+ 
+-			size -= base
+-			size++
++			if end < base {
++				return -1, -1, fmt.Errorf("Invalid ID map range: %s", r)
++			}
+ 		}
+ 
+-		return base, size, nil
++		return int64(base), int64(end-base) + 1, nil
+ 	}
+ 
+ 	ret := &Set{}
+diff --git a/shared/idmap/set_test.go b/shared/idmap/set_test.go
+index 19a3c9ea88..d267e7d3ad 100644
+--- a/shared/idmap/set_test.go
++++ b/shared/idmap/set_test.go
+@@ -200,3 +200,45 @@ func TestIdmapHostIDMapRange(t *testing.T) {
+ 	assert.Equal(t, false, combinedEntry.HostIDsCoveredBy(nil, allowedCombinedMaps))
+ 	assert.Equal(t, true, combinedEntry.HostIDsCoveredBy(allowedCombinedMaps, allowedCombinedMaps))
+ }
++
++func TestNewSetFromIncusIDMap_invalidRanges(t *testing.T) {
++	// IDs that don't fit in 32 bits and inverted ranges must be rejected.
++	for _, value := range []string{
++		"uid 4294967296 0",
++		"uid 0 4294967296",
++		"uid 9223372036854775807 0",
++		"uid 9223372032559808512-9223372036854775807 0-4294967295",
++		"uid 2000-999 2000-999",
++		"gid 1001-1000 1-0",
++		"both -1 0",
++	} {
++		_, err := NewSetFromIncusIDMap(value)
++		assert.Error(t, err, value)
++	}
++
++	set, err := NewSetFromIncusIDMap("both 1000-1999 0-999\nuid 5000 5000\ngid 4294967294-4294967295 4294967294-4294967295")
++	assert.NoError(t, err)
++	assert.Equal(t, []Entry{
++		{IsUID: true, IsGID: true, HostID: 1000, NSID: 0, MapRange: 1000},
++		{IsUID: true, HostID: 5000, NSID: 5000, MapRange: 1},
++		{IsGID: true, HostID: 4294967294, NSID: 4294967294, MapRange: 2},
++	}, set.Entries)
++}
++
++func TestIdmapHostIDsCoveredBy_wraparound(t *testing.T) {
++	allowed := []Entry{{IsUID: true, IsGID: true, HostID: 1000, NSID: -1, MapRange: 1}}
++
++	// Negative, empty and wrapping ranges are never covered.
++	for _, entry := range []Entry{
++		{IsUID: true, HostID: 9223372036854775807, NSID: 0, MapRange: 1},
++		{IsGID: true, HostID: 9223372032559808512, NSID: 0, MapRange: 4294967296},
++		{IsUID: true, HostID: 2000, NSID: 2000, MapRange: -1000},
++		{IsUID: true, IsGID: true, HostID: 1000, NSID: 0, MapRange: 0},
++		{IsUID: true, HostID: -1, NSID: 0, MapRange: 1},
++	} {
++		assert.False(t, entry.HostIDsCoveredBy(allowed, allowed), entry)
++	}
++
++	entry := Entry{IsUID: true, IsGID: true, HostID: 1000, NSID: 0, MapRange: 1}
++	assert.True(t, entry.HostIDsCoveredBy(allowed, allowed))
++}

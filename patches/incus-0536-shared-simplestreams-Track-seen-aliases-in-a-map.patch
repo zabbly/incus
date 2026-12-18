@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:53:21 -0500
+Subject: [PATCH] shared/simplestreams: Track seen aliases in a map
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 1888a81d357746efb0ee4b2c275ae033ab9a37f2)
+---
+ shared/simplestreams/simplestreams.go | 40 +++++++++++++++++++--------
+ 1 file changed, 29 insertions(+), 11 deletions(-)
+
+diff --git a/shared/simplestreams/simplestreams.go b/shared/simplestreams/simplestreams.go
+index 068eacf4ba..a2d7fe5ae5 100644
+--- a/shared/simplestreams/simplestreams.go
++++ b/shared/simplestreams/simplestreams.go
+@@ -323,16 +323,28 @@ type extendedAlias struct {
+ func (s *SimpleStreams) applyAliases(images []api.Image) ([]api.Image, []extendedAlias, error) {
+ 	aliasesList := []extendedAlias{}
+ 
++	// Track the aliases already added
++	type aliasKey struct {
++		name         string
++		imageType    string
++		architecture string
++	}
++
++	seen := map[aliasKey]struct{}{}
++
+ 	// Sort the images so we tag the preferred ones
+ 	sort.Sort(sortedImages(images))
+ 
+ 	addAlias := func(imageType string, architecture string, name string, fingerprint string) *api.ImageAlias {
+-		for _, entry := range aliasesList {
+-			if entry.Name == name && entry.Type == imageType && entry.Architecture == architecture {
+-				return nil
+-			}
++		key := aliasKey{name: name, imageType: imageType, architecture: architecture}
++
++		_, ok := seen[key]
++		if ok {
++			return nil
+ 		}
+ 
++		seen[key] = struct{}{}
++
+ 		alias := api.ImageAliasesEntry{}
+ 		alias.Name = name
+ 		alias.Target = fingerprint
+@@ -492,19 +504,25 @@ func (s *SimpleStreams) ListAliases() ([]api.ImageAliasesEntry, error) {
+ 	// Sort the list ahead of dedup
+ 	sort.Sort(sortedAliases(aliasesList))
+ 
++	// Same as in applyAliases, but across architectures
++	type aliasKey struct {
++		name      string
++		imageType string
++	}
++
++	seen := map[aliasKey]struct{}{}
++
+ 	aliases := []api.ImageAliasesEntry{}
+ 	for _, entry := range aliasesList {
+-		dup := false
+-		for _, v := range aliases {
+-			if v.Name == entry.Name && v.Type == entry.Type {
+-				dup = true
+-			}
+-		}
++		key := aliasKey{name: entry.Name, imageType: entry.Type}
+ 
+-		if dup {
++		_, ok := seen[key]
++		if ok {
+ 			continue
+ 		}
+ 
++		seen[key] = struct{}{}
++
+ 		aliases = append(aliases, *entry.Alias)
+ 	}
+ 

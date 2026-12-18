@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:24:54 -0500
+Subject: [PATCH] incusd/instance_exec: Kill the command when canceled while it
+ was being started
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 5094c94a3e2fad81edcb366787aac63ee44b59a1)
+---
+ cmd/incusd/instance_exec.go | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/cmd/incusd/instance_exec.go b/cmd/incusd/instance_exec.go
+index 7daab3c2b3..2f73627101 100644
+--- a/cmd/incusd/instance_exec.go
++++ b/cmd/incusd/instance_exec.go
+@@ -58,6 +58,7 @@ type execWs struct {
+ 	fds                   map[int]string
+ 	s                     *state.State
+ 	cmdKill               func()
++	canceled              bool
+ }
+ 
+ func (s *execWs) metadata() any {
+@@ -82,6 +83,7 @@ func (s *execWs) cancel(op *operations.Operation) error {
+ 	s.connsLock.Lock()
+ 	conn := s.conns[-1]
+ 	cmdKill := s.cmdKill
++	s.canceled = true
+ 	s.connsLock.Unlock()
+ 
+ 	// Non-interactive clients aren't required to connect the control socket.
+@@ -354,8 +356,14 @@ func (s *execWs) do(op *operations.Operation) error {
+ 
+ 	s.connsLock.Lock()
+ 	s.cmdKill = func() { cmdKillOnce.Do(cmdKill) }
++	canceled := s.canceled
+ 	s.connsLock.Unlock()
+ 
++	// Kill the command if the operation was canceled while it was being started.
++	if canceled {
++		cmdKillOnce.Do(cmdKill)
++	}
++
+ 	// Now that process has started, we can start the control handler.
+ 	wgEOF.Go(func() {
+ 		<-s.waitControlConnected.Done() // Indicates control connection has started or command has ended.

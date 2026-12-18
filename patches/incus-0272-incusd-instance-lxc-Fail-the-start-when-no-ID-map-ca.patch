@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:38:59 -0500
+Subject: [PATCH] incusd/instance/lxc: Fail the start when no ID map can be
+ allocated
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4d0fb537d7688a32add9cca82754acde6adc3883)
+---
+ cmd/incusd/instance_test.go                   | 29 +++++++++++++++++++
+ .../server/instance/drivers/driver_lxc.go     |  3 +-
+ 2 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/cmd/incusd/instance_test.go b/cmd/incusd/instance_test.go
+index 1a6a37a952..34852aa25b 100644
+--- a/cmd/incusd/instance_test.go
++++ b/cmd/incusd/instance_test.go
+@@ -10,6 +10,7 @@ import (
+ 
+ 	"github.com/stretchr/testify/suite"
+ 
++	"github.com/lxc/incus/v7/internal/server/daemon"
+ 	"github.com/lxc/incus/v7/internal/server/db"
+ 	"github.com/lxc/incus/v7/internal/server/db/cluster"
+ 	deviceConfig "github.com/lxc/incus/v7/internal/server/device/config"
+@@ -579,6 +580,34 @@ func (s *containerTestSuite) TestContainer_findIdmap_maxed() {
+ 	}
+ }
+ 
++func (s *containerTestSuite) TestContainer_startNoIdmap() {
++	c, op, _, err := instance.CreateInternal(s.d.State(), db.InstanceArgs{
++		Type: instancetype.Container,
++		Name: "no-idmap",
++	}, nil, true, true, false)
++	s.Req.Nil(err)
++	op.Done(nil)
++	defer func() { _ = c.Delete(true, true) }()
++
++	// Drop the maps as a rebuild of a never-started instance does.
++	err = c.VolatileSet(map[string]string{"volatile.idmap.next": "", "volatile.last_state.idmap": ""})
++	s.Req.Nil(err)
++
++	nextMap, err := c.(instance.Container).NextIdmap()
++	s.Req.Nil(err)
++	s.Req.Nil(nextMap)
++
++	// Have the host lose its range.
++	s.d.os.IdmapSet = nil
++
++	sharedMountsSetup := daemon.SharedMountsSetup
++	daemon.SharedMountsSetup = true
++	defer func() { daemon.SharedMountsSetup = sharedMountsSetup }()
++
++	err = c.Start(false)
++	s.Req.ErrorContains(err, "System doesn't have a functional idmap setup")
++}
++
+ func TestContainerTestSuite(t *testing.T) {
+ 	suite.Run(t, &containerTestSuite{})
+ }
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index f587089a9e..1c1cc1e0ae 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -2143,7 +2143,8 @@ func (d *lxc) startCommon() (string, []func() error, error) {
+ 
+ 		// Allocate a map when missing (e.g. after a rebuild of a never-started
+ 		// instance) or when the current one is outside the host's allowed range.
+-		if d.state.OS.IdmapSet != nil && (nextMap == nil || !d.state.OS.IdmapSet.Includes(nextMap)) {
++		// With no host range, findIdmap fails instead of starting without a map.
++		if nextMap == nil || (d.state.OS.IdmapSet != nil && !d.state.OS.IdmapSet.Includes(nextMap)) {
+ 			// Update the idmap, keeping the allocation locked until it's persisted.
+ 			err = func() error {
+ 				idmapLock.Lock()

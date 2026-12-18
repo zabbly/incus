@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:37:48 -0500
+Subject: [PATCH] incusd: Read the dnsmasq leases without a line length limit
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 361103f527279de6b1fc3c3215be370bd0e21612)
+---
+ internal/server/device/nic_bridged.go   | 16 ++++------------
+ internal/server/dnsmasq/dnsmasq.go      | 15 ++++-----------
+ internal/server/dnsmasq/dnsmasq_test.go | 23 +++++++++++++++++++++++
+ 3 files changed, 31 insertions(+), 23 deletions(-)
+
+diff --git a/internal/server/device/nic_bridged.go b/internal/server/device/nic_bridged.go
+index 02c2c97f54..08998487ec 100644
+--- a/internal/server/device/nic_bridged.go
++++ b/internal/server/device/nic_bridged.go
+@@ -1,7 +1,6 @@
+ package device
+ 
+ import (
+-	"bufio"
+ 	"bytes"
+ 	"context"
+ 	"encoding/binary"
+@@ -1813,18 +1812,16 @@ func (d *nicBridged) networkClearLease(name string, networkName string, hwaddr s
+ 	}
+ 
+ 	// Iterate the dnsmasq leases file looking for matching leases for this instance to release.
+-	file, err := os.Open(leaseFile)
++	// Lease lines hold the client supplied DUID, so can exceed the bufio.Scanner line limit.
++	content, err := os.ReadFile(leaseFile)
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	defer logger.WarnOnError(file.Close, "Failed to close file")
+-
+ 	var dstDUID string
+ 	errs := []error{}
+-	scanner := bufio.NewScanner(file)
+-	for scanner.Scan() {
+-		fields := strings.Fields(scanner.Text())
++	for lease := range strings.SplitSeq(string(content), "\n") {
++		fields := strings.Fields(lease)
+ 		fieldsLen := len(fields)
+ 
+ 		// Handle lease lines
+@@ -1877,11 +1874,6 @@ func (d *nicBridged) networkClearLease(name string, networkName string, hwaddr s
+ 		return fmt.Errorf("%v", errs)
+ 	}
+ 
+-	err = scanner.Err()
+-	if err != nil {
+-		return err
+-	}
+-
+ 	return nil
+ }
+ 
+diff --git a/internal/server/dnsmasq/dnsmasq.go b/internal/server/dnsmasq/dnsmasq.go
+index 38aa7c493b..571a489e53 100644
+--- a/internal/server/dnsmasq/dnsmasq.go
++++ b/internal/server/dnsmasq/dnsmasq.go
+@@ -208,16 +208,14 @@ func DHCPAllAllocations(network string) (map[[4]byte]DHCPAllocation, map[[16]byt
+ 	}
+ 
+ 	// Next read all dynamic allocated IPs.
+-	file, err := os.Open(internalUtil.VarPath("networks", network, "dnsmasq.leases"))
++	// Lease lines hold the client supplied DUID, so can exceed the bufio.Scanner line limit.
++	content, err := os.ReadFile(internalUtil.VarPath("networks", network, "dnsmasq.leases"))
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+ 
+-	defer logger.WarnOnError(file.Close, "Failed to close file")
+-
+-	scanner := bufio.NewScanner(file)
+-	for scanner.Scan() {
+-		fields := strings.Fields(scanner.Text())
++	for lease := range strings.SplitSeq(string(content), "\n") {
++		fields := strings.Fields(lease)
+ 		if len(fields) == 5 {
+ 			IP := net.ParseIP(fields[2])
+ 			if IP == nil {
+@@ -260,11 +258,6 @@ func DHCPAllAllocations(network string) (map[[4]byte]DHCPAllocation, map[[16]byt
+ 		}
+ 	}
+ 
+-	err = scanner.Err()
+-	if err != nil {
+-		return nil, nil, err
+-	}
+-
+ 	return IPv4s, IPv6s, nil
+ }
+ 
+diff --git a/internal/server/dnsmasq/dnsmasq_test.go b/internal/server/dnsmasq/dnsmasq_test.go
+index 38f9ce6d03..55adb8e8e0 100644
+--- a/internal/server/dnsmasq/dnsmasq_test.go
++++ b/internal/server/dnsmasq/dnsmasq_test.go
+@@ -1,9 +1,13 @@
+ package dnsmasq
+ 
+ import (
++	"os"
++	"path/filepath"
++	"strings"
+ 	"testing"
+ 
+ 	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
+ )
+ 
+ func Test_staticAllocationFileName(t *testing.T) {
+@@ -13,3 +17,22 @@ func Test_staticAllocationFileName(t *testing.T) {
+ 	fileName := StaticAllocationFileName(projectName, instanceName, deviceName)
+ 	assert.Equal(t, "test.project_test-instance.test-.--_----.device", fileName)
+ }
++
++// A DHCPv6 client can make its lease line longer than the bufio.Scanner line limit.
++func TestDHCPAllAllocationsLongLease(t *testing.T) {
++	dir := t.TempDir()
++	t.Setenv("INCUS_DIR", dir)
++
++	networkDir := filepath.Join(dir, "networks", "testbr0")
++	require.NoError(t, os.MkdirAll(filepath.Join(networkDir, "dnsmasq.hosts"), 0o755))
++
++	leases := "duid 00:01:00:01:2f:a2:9c:11:10:66:6a:00:00:01\n"
++	leases += "1794747409 1 fd42::2 * 00:02" + strings.Repeat(":00", 24998) + "\n"
++	leases += "1794747409 10:66:6a:00:00:02 10.0.0.2 c1 01:10:66:6a:00:00:02\n"
++	require.NoError(t, os.WriteFile(filepath.Join(networkDir, "dnsmasq.leases"), []byte(leases), 0o644))
++
++	IPv4s, IPv6s, err := DHCPAllAllocations("testbr0")
++	require.NoError(t, err)
++	assert.Contains(t, IPv4s, [4]byte{10, 0, 0, 2})
++	assert.Len(t, IPv6s, 1)
++}

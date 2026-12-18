@@ -1,0 +1,761 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Wed, 2 Dec 2026 11:53:13 -0500
+Subject: [PATCH] incusd: Limit the number of config keys and devices per
+ object
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit f69d2bc2650c1d6d6eba6b59460c9b1e97c7fa51)
+---
+ cmd/incusd/profiles.go                        |   5 +
+ cmd/incusd/profiles_utils.go                  |   5 +
+ internal/server/db/cluster/limits.go          | 128 ++++++++++++++++++
+ internal/server/db/cluster/networks_acls.go   |   5 +
+ internal/server/db/images.go                  |  18 +++
+ internal/server/db/networks.go                |  23 ++++
+ internal/server/db/storage_buckets.go         |  11 ++
+ .../server/db/storage_volume_snapshots.go     |  12 ++
+ internal/server/db/storage_volumes.go         |  18 +++
+ internal/server/db/storage_volumes_test.go    |  51 +++++++
+ .../server/instance/drivers/driver_lxc.go     |   8 +-
+ .../server/instance/drivers/driver_qemu.go    |   8 +-
+ internal/server/instance/instance_utils.go    |  11 ++
+ internal/server/network/acl/acl_load.go       |   7 +-
+ .../network/address-set/address_set_load.go   |   5 +
+ .../network/address-set/driver_common.go      |   5 +
+ internal/server/network/driver_bridge.go      |  10 ++
+ internal/server/network/driver_ovn.go         |  25 ++++
+ internal/server/network/zone/load.go          |   5 +
+ internal/server/network/zone/record.go        |  10 ++
+ internal/server/network/zone/zone.go          |   5 +
+ 21 files changed, 372 insertions(+), 3 deletions(-)
+ create mode 100644 internal/server/db/cluster/limits.go
+
+diff --git a/cmd/incusd/profiles.go b/cmd/incusd/profiles.go
+index 36bc3cace4..5c2288742b 100644
+--- a/cmd/incusd/profiles.go
++++ b/cmd/incusd/profiles.go
+@@ -434,6 +434,11 @@ func profilesPost(d *Daemon, r *http.Request) response.Response {
+ 			Description: req.Description,
+ 		}
+ 
++		err = dbCluster.CheckLimits(ctx, tx.Tx(), "profiles", "profile", -1, req.Config, devices)
++		if err != nil {
++			return err
++		}
++
+ 		id, err := dbCluster.CreateProfile(ctx, tx.Tx(), profile)
+ 		if err != nil {
+ 			return err
+diff --git a/cmd/incusd/profiles_utils.go b/cmd/incusd/profiles_utils.go
+index 8e5d2dd454..cf717eb5f6 100644
+--- a/cmd/incusd/profiles_utils.go
++++ b/cmd/incusd/profiles_utils.go
+@@ -155,6 +155,11 @@ func doProfileUpdate(ctx context.Context, s *state.State, p api.Project, profile
+ 			return err
+ 		}
+ 
++		err = cluster.CheckLimits(ctx, tx.Tx(), "profiles", "profile", id, req.Config, devices)
++		if err != nil {
++			return err
++		}
++
+ 		err = cluster.UpdateProfileConfig(ctx, tx.Tx(), id, req.Config)
+ 		if err != nil {
+ 			return err
+diff --git a/internal/server/db/cluster/limits.go b/internal/server/db/cluster/limits.go
+new file mode 100644
+index 0000000000..e5c203890f
+--- /dev/null
++++ b/internal/server/db/cluster/limits.go
+@@ -0,0 +1,128 @@
++//go:build linux && cgo && !agent
++
++package cluster
++
++import (
++	"context"
++	"fmt"
++	"net/http"
++
++	"github.com/lxc/incus/v7/shared/api"
++)
++
++// MaxConfigKeys is the maximum number of config keys stored for an object.
++const MaxConfigKeys = 1000
++
++// MaxDevices is the maximum number of devices stored for an object.
++const MaxDevices = 1000
++
++// MaxDeviceConfigKeys is the maximum number of config keys stored for all the devices of an object.
++const MaxDeviceConfigKeys = 10 * MaxDevices
++
++// checkCount refuses a count above the limit, unless the stored object already holds as many.
++func checkCount(what string, limit int, count int, old func() (int, error)) error {
++	if count <= limit {
++		return nil
++	}
++
++	if old != nil {
++		oldCount, err := old()
++		if err != nil {
++			return err
++		}
++
++		if count <= oldCount {
++			return nil
++		}
++	}
++
++	return api.StatusErrorf(http.StatusBadRequest, "Too many %s (%d), the limit is %d", what, count, limit)
++}
++
++// configCount returns the number of keys which get stored for the config.
++func configCount(config map[string]string) int {
++	count := 0
++	for _, value := range config {
++		if value != "" {
++			count++
++		}
++	}
++
++	return count
++}
++
++// CheckConfigCount refuses a config exceeding MaxConfigKeys, unless it has no more keys than the old count.
++func CheckConfigCount(oldCount int, config map[string]string) error {
++	return checkCount("config keys", MaxConfigKeys, configCount(config), func() (int, error) { return oldCount, nil })
++}
++
++// CheckGrowth is CheckLimits comparing with the old config and devices rather than with the database.
++func CheckGrowth(oldConfig map[string]string, config map[string]string, oldDevices map[string]map[string]string, devices map[string]map[string]string) error {
++	err := CheckConfigCount(configCount(oldConfig), config)
++	if err != nil {
++		return err
++	}
++
++	err = checkCount("devices", MaxDevices, len(devices), func() (int, error) { return len(oldDevices), nil })
++	if err != nil {
++		return err
++	}
++
++	deviceKeys := func(devices map[string]map[string]string) int {
++		keys := 0
++		for _, device := range devices {
++			keys += configCount(device)
++		}
++
++		return keys
++	}
++
++	return checkCount("device config keys", MaxDeviceConfigKeys, deviceKeys(devices), func() (int, error) { return deviceKeys(oldDevices), nil })
++}
++
++// CheckLimits refuses a config exceeding MaxConfigKeys or devices exceeding MaxDevices or MaxDeviceConfigKeys.
++// Counts no higher than what the parent holds for the ID are accepted (use a negative ID for none).
++func CheckLimits(ctx context.Context, db dbtx, parentTablePrefix string, parentColumnPrefix string, id int64, config map[string]string, devices map[string]Device) error {
++	old := func(stmt string) func() (int, error) {
++		if id < 0 {
++			return nil
++		}
++
++		return func() (int, error) {
++			return countRows(ctx, db, stmt, id)
++		}
++	}
++
++	stmt := fmt.Sprintf("SELECT COUNT(*) FROM %[1]s_config WHERE %[2]s_id = ?", parentTablePrefix, parentColumnPrefix)
++	err := checkCount("config keys", MaxConfigKeys, configCount(config), old(stmt))
++	if err != nil {
++		return err
++	}
++
++	stmt = fmt.Sprintf("SELECT COUNT(*) FROM %[1]s_devices WHERE %[2]s_id = ?", parentTablePrefix, parentColumnPrefix)
++	err = checkCount("devices", MaxDevices, len(devices), old(stmt))
++	if err != nil {
++		return err
++	}
++
++	keys := 0
++	for _, device := range devices {
++		keys += configCount(device.Config)
++	}
++
++	stmt = fmt.Sprintf("SELECT COUNT(*) FROM %[1]s_devices_config JOIN %[1]s_devices ON %[1]s_devices.id = %[1]s_devices_config.%[2]s_device_id WHERE %[1]s_devices.%[2]s_id = ?", parentTablePrefix, parentColumnPrefix)
++
++	return checkCount("device config keys", MaxDeviceConfigKeys, keys, old(stmt))
++}
++
++// countRows runs a single COUNT query.
++func countRows(ctx context.Context, db dbtx, stmt string, args ...any) (int, error) {
++	count := 0
++
++	err := db.QueryRowContext(ctx, stmt, args...).Scan(&count)
++	if err != nil {
++		return -1, fmt.Errorf("Failed counting stored entries: %w", err)
++	}
++
++	return count, nil
++}
+diff --git a/internal/server/db/cluster/networks_acls.go b/internal/server/db/cluster/networks_acls.go
+index b1c1248140..42a4bf4714 100644
+--- a/internal/server/db/cluster/networks_acls.go
++++ b/internal/server/db/cluster/networks_acls.go
+@@ -123,6 +123,11 @@ func UpdateNetworkACLAPI(ctx context.Context, db tx, id int64, put *api.NetworkA
+ 		return err
+ 	}
+ 
++	err = CheckLimits(ctx, db, "networks_acls", "network_acl", id, put.Config, nil)
++	if err != nil {
++		return err
++	}
++
+ 	err = UpdateNetworkACLConfig(ctx, db, id, put.Config)
+ 	if err != nil {
+ 		return err
+diff --git a/internal/server/db/images.go b/internal/server/db/images.go
+index 72aad2551e..3fd7bff56b 100644
+--- a/internal/server/db/images.go
++++ b/internal/server/db/images.go
+@@ -847,6 +847,19 @@ func (c *ClusterTx) UpdateImage(ctx context.Context, id int, fname string, sz in
+ 		return err
+ 	}
+ 
++	// Only refuse properties above the limit if they grow.
++	if len(properties) > cluster.MaxConfigKeys {
++		oldCount, err := query.Count(ctx, c.tx, "images_properties", "image_id=?", id)
++		if err != nil {
++			return err
++		}
++
++		err = cluster.CheckConfigCount(oldCount, properties)
++		if err != nil {
++			return err
++		}
++	}
++
+ 	_, err = c.tx.ExecContext(ctx, `DELETE FROM images_properties WHERE image_id=?`, id)
+ 	if err != nil {
+ 		return err
+@@ -904,6 +917,11 @@ func (c *ClusterTx) CreateImage(ctx context.Context, project string, fp string,
+ 		arch = 0
+ 	}
+ 
++	err = cluster.CheckConfigCount(0, properties)
++	if err != nil {
++		return err
++	}
++
+ 	imageType := instancetype.Any
+ 	if typeName != "" {
+ 		var err error
+diff --git a/internal/server/db/networks.go b/internal/server/db/networks.go
+index 76d23bae58..53da7c1e9b 100644
+--- a/internal/server/db/networks.go
++++ b/internal/server/db/networks.go
+@@ -267,6 +267,11 @@ func (c *ClusterTx) GetNetworkNameAndProjectWithID(ctx context.Context, networkI
+ 
+ // CreateNetworkConfig adds a new entry in the networks_config table.
+ func (c *ClusterTx) CreateNetworkConfig(networkID, nodeID int64, config map[string]string) error {
++	err := cluster.CheckConfigCount(0, config)
++	if err != nil {
++		return err
++	}
++
+ 	return c.networkConfigAdd(networkID, nodeID, config)
+ }
+ 
+@@ -791,6 +796,11 @@ func (c *ClusterTx) getNetworkConfig(ctx context.Context, tx *ClusterTx, network
+ 
+ // CreateNetwork creates a new network.
+ func (c *ClusterTx) CreateNetwork(ctx context.Context, projectName string, name string, description string, netType NetworkType, config map[string]string) (int64, error) {
++	err := cluster.CheckConfigCount(0, config)
++	if err != nil {
++		return -1, err
++	}
++
+ 	// Insert a new network record with state networkCreated.
+ 	result, err := c.tx.ExecContext(ctx, "INSERT INTO networks (project_id, name, description, state, type) VALUES ((SELECT id FROM projects WHERE name = ?), ?, ?, ?, ?)",
+ 		projectName, name, description, networkCreated, netType)
+@@ -831,6 +841,19 @@ func (c *ClusterTx) UpdateNetwork(ctx context.Context, project string, name, des
+ 		return err
+ 	}
+ 
++	// Only refuse a config above the limit if it grows.
++	if len(config) > cluster.MaxConfigKeys {
++		oldCount, err := query.Count(ctx, c.tx, "networks_config", "network_id=? AND (node_id=? OR node_id IS NULL)", id, c.nodeID)
++		if err != nil {
++			return err
++		}
++
++		err = cluster.CheckConfigCount(oldCount, config)
++		if err != nil {
++			return err
++		}
++	}
++
+ 	err = clearNetworkConfig(c.tx, id, c.nodeID)
+ 	if err != nil {
+ 		return err
+diff --git a/internal/server/db/storage_buckets.go b/internal/server/db/storage_buckets.go
+index dfa6577f12..9f30863115 100644
+--- a/internal/server/db/storage_buckets.go
++++ b/internal/server/db/storage_buckets.go
+@@ -12,6 +12,7 @@ import (
+ 
+ 	cowsqlDriver "github.com/cowsql/go-cowsql/driver"
+ 
++	"github.com/lxc/incus/v7/internal/server/db/cluster"
+ 	"github.com/lxc/incus/v7/internal/server/db/query"
+ 	"github.com/lxc/incus/v7/internal/version"
+ 	"github.com/lxc/incus/v7/shared/api"
+@@ -295,6 +296,11 @@ func (c *ClusterTx) CreateStoragePoolBucket(ctx context.Context, poolID int64, p
+ 		nodeID = c.nodeID
+ 	}
+ 
++	err = cluster.CheckLimits(ctx, c.tx, "storage_buckets", "storage_bucket", -1, info.Config, nil)
++	if err != nil {
++		return -1, err
++	}
++
+ 	// Insert a new Storage Bucket record.
+ 	result, err := c.tx.ExecContext(ctx, `
+ 		INSERT INTO storage_buckets
+@@ -354,6 +360,11 @@ func storageBucketPoolConfigAdd(tx *sql.Tx, bucketID int64, config map[string]st
+ 
+ // UpdateStoragePoolBucket updates an existing Storage Bucket.
+ func (c *ClusterTx) UpdateStoragePoolBucket(ctx context.Context, poolID int64, bucketID int64, info *api.StorageBucketPut) error {
++	err := cluster.CheckLimits(ctx, c.tx, "storage_buckets", "storage_bucket", bucketID, info.Config, nil)
++	if err != nil {
++		return err
++	}
++
+ 	// Update existing Storage Bucket record.
+ 	res, err := c.tx.ExecContext(ctx, `
+ 		UPDATE storage_buckets
+diff --git a/internal/server/db/storage_volume_snapshots.go b/internal/server/db/storage_volume_snapshots.go
+index 14a269afb8..07f39fdd11 100644
+--- a/internal/server/db/storage_volume_snapshots.go
++++ b/internal/server/db/storage_volume_snapshots.go
+@@ -12,6 +12,7 @@ import (
+ 	"time"
+ 
+ 	internalInstance "github.com/lxc/incus/v7/internal/instance"
++	"github.com/lxc/incus/v7/internal/server/db/cluster"
+ 	"github.com/lxc/incus/v7/internal/server/db/query"
+ 	"github.com/lxc/incus/v7/shared/api"
+ )
+@@ -32,6 +33,12 @@ func (c *ClusterTx) CreateStorageVolumeSnapshot(ctx context.Context, projectName
+ 		return -1, fmt.Errorf("Failed finding parent volume record for snapshot: %w", err)
+ 	}
+ 
++	// A snapshot may hold as much as its volume does.
++	err = cluster.CheckLimits(ctx, c.tx, "storage_volumes", "storage_volume", parentID, volumeConfig, nil)
++	if err != nil {
++		return -1, err
++	}
++
+ 	_, err = c.tx.ExecContext(ctx, "UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'storage_volumes'")
+ 	if err != nil {
+ 		return -1, fmt.Errorf("Failed incrementing storage volumes sequence: %w", err)
+@@ -69,6 +76,11 @@ func (c *ClusterTx) UpdateStorageVolumeSnapshot(ctx context.Context, projectName
+ 		return err
+ 	}
+ 
++	err = cluster.CheckLimits(ctx, c.tx, "storage_volumes_snapshots", "storage_volume_snapshot", volume.ID, volumeConfig, nil)
++	if err != nil {
++		return err
++	}
++
+ 	err = storageVolumeConfigClear(c.tx, volume.ID, true)
+ 	if err != nil {
+ 		return err
+diff --git a/internal/server/db/storage_volumes.go b/internal/server/db/storage_volumes.go
+index fd90fbcbff..6685ea4c38 100644
+--- a/internal/server/db/storage_volumes.go
++++ b/internal/server/db/storage_volumes.go
+@@ -13,6 +13,7 @@ import (
+ 	"time"
+ 
+ 	internalInstance "github.com/lxc/incus/v7/internal/instance"
++	"github.com/lxc/incus/v7/internal/server/db/cluster"
+ 	"github.com/lxc/incus/v7/internal/server/db/query"
+ 	"github.com/lxc/incus/v7/internal/version"
+ 	"github.com/lxc/incus/v7/shared/api"
+@@ -369,6 +370,18 @@ func (c *ClusterTx) UpdateStoragePoolVolume(ctx context.Context, projectName str
+ 		return err
+ 	}
+ 
++	tablePrefix := "storage_volumes"
++	columnPrefix := "storage_volume"
++	if isSnapshot {
++		tablePrefix = "storage_volumes_snapshots"
++		columnPrefix = "storage_volume_snapshot"
++	}
++
++	err = cluster.CheckLimits(ctx, c.tx, tablePrefix, columnPrefix, volume.ID, volumeConfig, nil)
++	if err != nil {
++		return err
++	}
++
+ 	err = storageVolumeConfigClear(c.tx, volume.ID, isSnapshot)
+ 	if err != nil {
+ 		return err
+@@ -451,6 +464,11 @@ func (c *ClusterTx) CreateStoragePoolVolume(ctx context.Context, projectName str
+ 		return -1, err
+ 	}
+ 
++	err = cluster.CheckLimits(ctx, c.tx, "storage_volumes", "storage_volume", -1, volumeConfig, nil)
++	if err != nil {
++		return -1, err
++	}
++
+ 	var result sql.Result
+ 
+ 	if slices.Contains(remoteDrivers, driver) {
+diff --git a/internal/server/db/storage_volumes_test.go b/internal/server/db/storage_volumes_test.go
+index 7fa540d6ac..e6cc53a185 100644
+--- a/internal/server/db/storage_volumes_test.go
++++ b/internal/server/db/storage_volumes_test.go
+@@ -4,12 +4,17 @@ package db_test
+ 
+ import (
+ 	"context"
++	"fmt"
++	"net/http"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/require"
+ 
+ 	"github.com/lxc/incus/v7/internal/server/db"
++	"github.com/lxc/incus/v7/internal/server/db/cluster"
++	"github.com/lxc/incus/v7/shared/api"
+ )
+ 
+ // Addresses of all nodes with matching volume name are returned.
+@@ -68,3 +73,49 @@ INSERT INTO storage_volumes(storage_pool_id, node_id, name, type, project_id, de
+ 	_, err := tx.Tx().Exec(stmt, poolID, nodeID, name)
+ 	require.NoError(t, err)
+ }
++
++// A config above the key limit is refused unless the volume already holds as many keys.
++func TestStoragePoolVolumeConfigLimit(t *testing.T) {
++	tx, cleanup := db.NewTestClusterTx(t)
++	defer cleanup()
++
++	ctx := context.Background()
++	poolID := addPool(t, tx, "pool1")
++
++	config := func(count int) map[string]string {
++		config := make(map[string]string, count)
++		for i := range count {
++			config[fmt.Sprintf("user.%d", i)] = "x"
++		}
++
++		return config
++	}
++
++	_, err := tx.CreateStoragePoolVolume(ctx, "default", "big", "", db.StoragePoolVolumeTypeCustom, poolID, config(cluster.MaxConfigKeys+1), 0, time.Time{})
++	require.True(t, api.StatusErrorCheck(err, http.StatusBadRequest))
++
++	volumeID, err := tx.CreateStoragePoolVolume(ctx, "default", "vol", "", db.StoragePoolVolumeTypeCustom, poolID, config(cluster.MaxConfigKeys), 0, time.Time{})
++	require.NoError(t, err)
++
++	err = tx.UpdateStoragePoolVolume(ctx, "default", "vol", db.StoragePoolVolumeTypeCustom, poolID, "", config(cluster.MaxConfigKeys+1))
++	require.True(t, api.StatusErrorCheck(err, http.StatusBadRequest))
++
++	// A volume from before the limit stays updatable as long as it doesn't grow.
++	for i := range 10 {
++		_, err = tx.Tx().ExecContext(ctx, "INSERT INTO storage_volumes_config (storage_volume_id, key, value) VALUES (?, ?, 'x')", volumeID, fmt.Sprintf("user.old%d", i))
++		require.NoError(t, err)
++	}
++
++	err = tx.UpdateStoragePoolVolume(ctx, "default", "vol", db.StoragePoolVolumeTypeCustom, poolID, "", config(cluster.MaxConfigKeys+10))
++	require.NoError(t, err)
++
++	err = tx.UpdateStoragePoolVolume(ctx, "default", "vol", db.StoragePoolVolumeTypeCustom, poolID, "", config(cluster.MaxConfigKeys+11))
++	require.True(t, api.StatusErrorCheck(err, http.StatusBadRequest))
++
++	// A snapshot may hold as many keys as its volume.
++	_, err = tx.CreateStorageVolumeSnapshot(ctx, "default", "vol/snap0", "", db.StoragePoolVolumeTypeCustom, poolID, config(cluster.MaxConfigKeys+10), time.Time{}, time.Time{})
++	require.NoError(t, err)
++
++	_, err = tx.CreateStorageVolumeSnapshot(ctx, "default", "vol/snap1", "", db.StoragePoolVolumeTypeCustom, poolID, config(cluster.MaxConfigKeys+11), time.Time{}, time.Time{})
++	require.True(t, api.StatusErrorCheck(err, http.StatusBadRequest))
++}
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index c3aaa0b01d..a37997a505 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -5179,8 +5179,14 @@ func (d *lxc) Update(args db.InstanceArgs, userRequested bool) error {
+ 	}
+ 
+ 	if userRequested {
++		// Don't let the config or devices grow past the limits.
++		err := cluster.CheckGrowth(d.localConfig, args.Config, d.localDevices.CloneNative(), args.Devices.CloneNative())
++		if err != nil {
++			return err
++		}
++
+ 		// Validate the new config
+-		err := instance.ValidConfig(d.state.OS, args.Config, false, d.dbType)
++		err = instance.ValidConfig(d.state.OS, args.Config, false, d.dbType)
+ 		if err != nil {
+ 			return fmt.Errorf("Invalid config: %w", err)
+ 		}
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 9c69a64614..4f6596563d 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -7669,8 +7669,14 @@ func (d *qemu) Update(args db.InstanceArgs, userRequested bool) error {
+ 	}
+ 
+ 	if userRequested {
++		// Don't let the config or devices grow past the limits.
++		err := dbCluster.CheckGrowth(d.localConfig, args.Config, d.localDevices.CloneNative(), args.Devices.CloneNative())
++		if err != nil {
++			return err
++		}
++
+ 		// Validate the new config.
+-		err := instance.ValidConfig(d.state.OS, args.Config, false, d.dbType)
++		err = instance.ValidConfig(d.state.OS, args.Config, false, d.dbType)
+ 		if err != nil {
+ 			return fmt.Errorf("Invalid config: %w", err)
+ 		}
+diff --git a/internal/server/instance/instance_utils.go b/internal/server/instance/instance_utils.go
+index 3529c24871..2ef56a06fb 100644
+--- a/internal/server/instance/instance_utils.go
++++ b/internal/server/instance/instance_utils.go
+@@ -920,6 +920,12 @@ func CreateInternal(s *state.State, args db.InstanceArgs, op *operations.Operati
+ 				ExpiryDate:   sql.NullTime{Time: args.ExpiryDate, Valid: true},
+ 			}
+ 
++			// A snapshot may hold as much as its instance does.
++			err = cluster.CheckLimits(ctx, tx.Tx(), "instances", "instance", int64(instance.ID), args.Config, devices)
++			if err != nil {
++				return err
++			}
++
+ 			id, err := cluster.CreateInstanceSnapshot(ctx, tx.Tx(), snapshot)
+ 			if err != nil {
+ 				return fmt.Errorf("Add snapshot info to the database: %w", err)
+@@ -972,6 +978,11 @@ func CreateInternal(s *state.State, args db.InstanceArgs, op *operations.Operati
+ 			ExpiryDate:   sql.NullTime{Time: args.ExpiryDate, Valid: true},
+ 		}
+ 
++		err = cluster.CheckLimits(ctx, tx.Tx(), "instances", "instance", -1, args.Config, devices)
++		if err != nil {
++			return err
++		}
++
+ 		instanceID, err := cluster.CreateInstance(ctx, tx.Tx(), dbInst)
+ 		if err != nil {
+ 			return fmt.Errorf("Add instance info to the database: %w", err)
+diff --git a/internal/server/network/acl/acl_load.go b/internal/server/network/acl/acl_load.go
+index dd2e17b176..b474596f3d 100644
+--- a/internal/server/network/acl/acl_load.go
++++ b/internal/server/network/acl/acl_load.go
+@@ -69,7 +69,12 @@ func Create(s *state.State, projectName string, aclInfo *api.NetworkACLsPost) er
+ 		}
+ 
+ 		if aclInfo.Config != nil {
+-			err := cluster.CreateNetworkACLConfig(ctx, tx.Tx(), id, aclInfo.Config)
++			err := cluster.CheckLimits(ctx, tx.Tx(), "networks_acls", "network_acl", -1, aclInfo.Config, nil)
++			if err != nil {
++				return err
++			}
++
++			err = cluster.CreateNetworkACLConfig(ctx, tx.Tx(), id, aclInfo.Config)
+ 			if err != nil {
+ 				return err
+ 			}
+diff --git a/internal/server/network/address-set/address_set_load.go b/internal/server/network/address-set/address_set_load.go
+index 6af104ef08..1d0fef2b2c 100644
+--- a/internal/server/network/address-set/address_set_load.go
++++ b/internal/server/network/address-set/address_set_load.go
+@@ -73,6 +73,11 @@ func Create(s *state.State, projectName string, asInfo *api.NetworkAddressSetsPo
+ 			return err
+ 		}
+ 
++		err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_address_sets", "network_address_set", -1, asInfo.Config, nil)
++		if err != nil {
++			return err
++		}
++
+ 		err = dbCluster.CreateNetworkAddressSetConfig(ctx, tx.Tx(), id, asInfo.Config)
+ 		if err != nil {
+ 			return err
+diff --git a/internal/server/network/address-set/driver_common.go b/internal/server/network/address-set/driver_common.go
+index 79b6326a54..bb08fca574 100644
+--- a/internal/server/network/address-set/driver_common.go
++++ b/internal/server/network/address-set/driver_common.go
+@@ -376,6 +376,11 @@ func (d *common) Update(config *api.NetworkAddressSetPut, clientType request.Cli
+ 			}
+ 
+ 			// Update the configuration.
++			err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_address_sets", "network_address_set", int64(dbRecord.ID), config.Config, nil)
++			if err != nil {
++				return err
++			}
++
+ 			err = dbCluster.UpdateNetworkAddressSetConfig(ctx, tx.Tx(), int64(dbRecord.ID), config.Config)
+ 			if err != nil {
+ 				return err
+diff --git a/internal/server/network/driver_bridge.go b/internal/server/network/driver_bridge.go
+index e1077a6f05..d0c49ca21d 100644
+--- a/internal/server/network/driver_bridge.go
++++ b/internal/server/network/driver_bridge.go
+@@ -2892,6 +2892,11 @@ func (n *bridge) ForwardCreate(forward api.NetworkForwardsPost, clientType reque
+ 			return err
+ 		}
+ 
++		err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_forwards", "network_forward", -1, forward.Config, nil)
++		if err != nil {
++			return err
++		}
++
+ 		err = dbCluster.CreateNetworkForwardConfig(ctx, tx.Tx(), forwardID, forward.Config)
+ 		if err != nil {
+ 			return err
+@@ -3105,6 +3110,11 @@ func (n *bridge) ForwardUpdate(listenAddress string, req api.NetworkForwardPut,
+ 			return err
+ 		}
+ 
++		err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_forwards", "network_forward", curForwardID, newForward.Config, nil)
++		if err != nil {
++			return err
++		}
++
+ 		err = dbCluster.UpdateNetworkForwardConfig(ctx, tx.Tx(), curForwardID, newForward.Config)
+ 		if err != nil {
+ 			return err
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index 281ed50584..8d1a35978d 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -8264,6 +8264,11 @@ func (n *ovn) ForwardCreate(forward api.NetworkForwardsPost, clientType request.
+ 				return err
+ 			}
+ 
++			err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_forwards", "network_forward", -1, forward.Config, nil)
++			if err != nil {
++				return err
++			}
++
+ 			err = dbCluster.CreateNetworkForwardConfig(ctx, tx.Tx(), forwardID, forward.Config)
+ 			if err != nil {
+ 				return err
+@@ -8435,6 +8440,11 @@ func (n *ovn) ForwardUpdate(listenAddress string, req api.NetworkForwardPut, cli
+ 				return err
+ 			}
+ 
++			err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_forwards", "network_forward", curForwardID, newForward.Config, nil)
++			if err != nil {
++				return err
++			}
++
+ 			err = dbCluster.UpdateNetworkForwardConfig(ctx, tx.Tx(), curForwardID, newForward.Config)
+ 			if err != nil {
+ 				return err
+@@ -8789,6 +8799,11 @@ func (n *ovn) LoadBalancerCreate(loadBalancer api.NetworkLoadBalancersPost, clie
+ 			}
+ 
+ 			// Save the load balancer configuration.
++			err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_load_balancers", "network_load_balancer", -1, loadBalancer.Config, nil)
++			if err != nil {
++				return err
++			}
++
+ 			err = dbCluster.CreateNetworkLoadBalancerConfig(ctx, tx.Tx(), loadBalancerID, loadBalancer.Config)
+ 			if err != nil {
+ 				return err
+@@ -8997,6 +9012,11 @@ func (n *ovn) LoadBalancerUpdate(listenAddress string, req api.NetworkLoadBalanc
+ 				return err
+ 			}
+ 
++			err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_load_balancers", "network_load_balancer", curLoadBalancerID, newLoadBalancer.Config, nil)
++			if err != nil {
++				return err
++			}
++
+ 			err = dbCluster.UpdateNetworkLoadBalancerConfig(ctx, tx.Tx(), curLoadBalancerID, newLoadBalancer.Config)
+ 			if err != nil {
+ 				return err
+@@ -10092,6 +10112,11 @@ func (n *ovn) PeerUpdate(peerName string, req api.NetworkPeerPut) error {
+ 		}
+ 
+ 		// Update the peer configuration.
++		err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_peers", "network_peer", dbCurPeer.ID, newPeer.Config, nil)
++		if err != nil {
++			return err
++		}
++
+ 		err = dbCluster.UpdateNetworkPeerConfig(ctx, tx.Tx(), dbCurPeer.ID, newPeer.Config)
+ 		if err != nil {
+ 			return fmt.Errorf("Failed to update network peer config: %w", err)
+diff --git a/internal/server/network/zone/load.go b/internal/server/network/zone/load.go
+index 44e7c8402d..8489c19d1c 100644
+--- a/internal/server/network/zone/load.go
++++ b/internal/server/network/zone/load.go
+@@ -142,6 +142,11 @@ func Create(s *state.State, projectName string, zoneInfo *api.NetworkZonesPost)
+ 			return err
+ 		}
+ 
++		err = cluster.CheckLimits(ctx, tx.Tx(), "networks_zones", "network_zone", -1, zoneInfo.Config, nil)
++		if err != nil {
++			return err
++		}
++
+ 		err = cluster.CreateNetworkZoneConfig(ctx, tx.Tx(), id, zoneInfo.Config)
+ 		if err != nil {
+ 			return err
+diff --git a/internal/server/network/zone/record.go b/internal/server/network/zone/record.go
+index 59ba40e66e..77efcfd01a 100644
+--- a/internal/server/network/zone/record.go
++++ b/internal/server/network/zone/record.go
+@@ -52,6 +52,11 @@ func (d *zone) AddRecord(req api.NetworkZoneRecordsPost) error {
+ 		}
+ 
+ 		// Add the config.
++		err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_zones_records", "network_zone_record", -1, req.Config, nil)
++		if err != nil {
++			return err
++		}
++
+ 		err = dbCluster.CreateNetworkZoneRecordConfig(ctx, tx.Tx(), id, req.Config)
+ 		if err != nil {
+ 			return err
+@@ -185,6 +190,11 @@ func (d *zone) UpdateRecord(name string, req api.NetworkZoneRecordPut, clientTyp
+ 		}
+ 
+ 		// Update the config.
++		err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_zones_records", "network_zone_record", int64(dbRecord.ID), req.Config, nil)
++		if err != nil {
++			return err
++		}
++
+ 		err = dbCluster.UpdateNetworkZoneRecordConfig(ctx, tx.Tx(), int64(dbRecord.ID), req.Config)
+ 		if err != nil {
+ 			return err
+diff --git a/internal/server/network/zone/zone.go b/internal/server/network/zone/zone.go
+index 7d4adb310c..a79c522d0e 100644
+--- a/internal/server/network/zone/zone.go
++++ b/internal/server/network/zone/zone.go
+@@ -388,6 +388,11 @@ func (d *zone) Update(config *api.NetworkZonePut, clientType request.ClientType)
+ 				return err
+ 			}
+ 
++			err = dbCluster.CheckLimits(ctx, tx.Tx(), "networks_zones", "network_zone", int64(dbZone.ID), config.Config, nil)
++			if err != nil {
++				return err
++			}
++
+ 			err = dbCluster.UpdateNetworkZoneConfig(ctx, tx.Tx(), int64(dbZone.ID), config.Config)
+ 			if err != nil {
+ 				return err

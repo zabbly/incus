@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:25:19 -0500
+Subject: [PATCH] incusd/project: Re-check restrictions when recording
+ instances and volumes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 8f10580913544ca5b10a0a3d3e53f358f8942c65)
+---
+ .../server/instance/drivers/driver_lxc.go     |  2 +-
+ .../server/instance/drivers/driver_qemu.go    |  2 +-
+ internal/server/instance/instance_utils.go    |  3 +-
+ internal/server/project/permissions.go        | 23 ++-----------
+ internal/server/project/permissions_test.go   | 34 +++++++++++++++++++
+ internal/server/storage/utils.go              |  3 +-
+ 6 files changed, 41 insertions(+), 26 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 4440bfc85b..802d1e5cac 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -5862,7 +5862,7 @@ func (d *lxc) Update(args db.InstanceArgs, userRequested bool) error {
+ 			return err
+ 		}
+ 
+-		// Re-check the project limits with the new config recorded, concurrent updates each passed on the old one.
++		// Re-check the project limits and restrictions with the new config recorded.
+ 		return project.CheckLimits(tx, d.project.Name)
+ 	})
+ 	if err != nil {
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 304d0b742b..aadc587eb4 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -8039,7 +8039,7 @@ func (d *qemu) Update(args db.InstanceArgs, userRequested bool) error {
+ 			return err
+ 		}
+ 
+-		// Re-check the project limits with the new config recorded, concurrent updates each passed on the old one.
++		// Re-check the project limits and restrictions with the new config recorded.
+ 		return project.CheckLimits(tx, d.project.Name)
+ 	})
+ 	if err != nil {
+diff --git a/internal/server/instance/instance_utils.go b/internal/server/instance/instance_utils.go
+index 722730ac9e..3529c24871 100644
+--- a/internal/server/instance/instance_utils.go
++++ b/internal/server/instance/instance_utils.go
+@@ -997,8 +997,7 @@ func CreateInternal(s *state.State, args db.InstanceArgs, op *operations.Operati
+ 			return err
+ 		}
+ 
+-		// Re-check project limits now that the instance is recorded, so concurrent creations
+-		// can't all pass the earlier check.
++		// Re-check project limits and restrictions now that the instance is recorded.
+ 		if !args.Snapshot {
+ 			err = project.CheckLimits(tx, args.Project)
+ 			if err != nil {
+diff --git a/internal/server/project/permissions.go b/internal/server/project/permissions.go
+index dfba2f009b..a710efd69b 100644
+--- a/internal/server/project/permissions.go
++++ b/internal/server/project/permissions.go
+@@ -160,7 +160,7 @@ func AllowInstanceCreation(tx *db.ClusterTx, projectName string, req api.Instanc
+ 	return nil
+ }
+ 
+-// CheckLimits returns an error if the project's current instances and volumes exceed its limits.
++// CheckLimits returns an error if the project's current instances and volumes violate its limits or restrictions.
+ // It is meant to run inside the transaction recording a new instance or volume, closing the window
+ // between the pre-creation check and the database insert.
+ func CheckLimits(tx *db.ClusterTx, projectName string) error {
+@@ -193,25 +193,8 @@ func CheckLimits(tx *db.ClusterTx, projectName string) error {
+ 		}
+ 	}
+ 
+-	aggregateKeys := []string{}
+-	for key := range info.Project.Config {
+-		if slices.Contains(allAggregateLimits, key) || strings.HasPrefix(key, projectLimitDiskPool) {
+-			aggregateKeys = append(aggregateKeys, key)
+-		}
+-	}
+-
+-	if len(aggregateKeys) == 0 {
+-		return nil
+-	}
+-
+-	instances, err := expandInstancesConfigAndDevices(info.Instances, info.Profiles)
+-	if err != nil {
+-		return err
+-	}
+-
+-	info.Instances = instances
+-
+-	return checkAggregateLimits(info, aggregateKeys)
++	// The project or its profiles may have changed since the pre-creation check.
++	return checkRestrictionsAndAggregateLimits(tx, info)
+ }
+ 
+ // AllowInstanceMigrationSource checks that the project restrictions allow the migration source of the request.
+diff --git a/internal/server/project/permissions_test.go b/internal/server/project/permissions_test.go
+index 009bbd7954..d2b414d262 100644
+--- a/internal/server/project/permissions_test.go
++++ b/internal/server/project/permissions_test.go
+@@ -215,6 +215,40 @@ func TestCheckLimits_AboveInstances(t *testing.T) {
+ 	assert.EqualError(t, err, `Reached maximum number of instances in project "p1"`)
+ }
+ 
++// If an instance got recorded with something the project's restrictions forbid, the post-insert check fails.
++func TestCheckLimits_Restricted(t *testing.T) {
++	tx, cleanup := db.NewTestClusterTx(t)
++	defer cleanup()
++
++	ctx := context.Background()
++	id, err := cluster.CreateProject(ctx, tx.Tx(), cluster.Project{Name: "p1"})
++	require.NoError(t, err)
++
++	err = cluster.CreateProjectConfig(ctx, tx.Tx(), id, map[string]string{"restricted": "true"})
++	require.NoError(t, err)
++
++	instanceID, err := cluster.CreateInstance(ctx, tx.Tx(), cluster.Instance{
++		Project:      "p1",
++		Name:         "c1",
++		Type:         instancetype.Container,
++		Architecture: 1,
++		Node:         "none",
++	})
++	require.NoError(t, err)
++
++	err = cluster.CreateInstanceConfig(ctx, tx.Tx(), instanceID, map[string]string{"limits.cpu": "1"})
++	require.NoError(t, err)
++
++	err = project.CheckLimits(tx, "p1")
++	assert.NoError(t, err)
++
++	err = cluster.CreateInstanceConfig(ctx, tx.Tx(), instanceID, map[string]string{"security.privileged": "true"})
++	require.NoError(t, err)
++
++	err = project.CheckLimits(tx, "p1")
++	assert.ErrorContains(t, err, `Privileged containers are forbidden`)
++}
++
+ // A profile with a forbidden low-level key can't be created in a restricted project.
+ func TestAllowProfileCreation_Restricted(t *testing.T) {
+ 	tx, cleanup := db.NewTestClusterTx(t)
+diff --git a/internal/server/storage/utils.go b/internal/server/storage/utils.go
+index af5b04498a..5afb2446d5 100644
+--- a/internal/server/storage/utils.go
++++ b/internal/server/storage/utils.go
+@@ -306,8 +306,7 @@ func VolumeDBCreate(pool Pool, projectName string, volumeName string, volumeDesc
+ 			return err
+ 		}
+ 
+-		// Re-check project limits now that the volume is recorded, so concurrent creations
+-		// can't all pass the earlier check.
++		// Re-check project limits and restrictions now that the volume is recorded.
+ 		if volumeType == drivers.VolumeTypeCustom {
+ 			return project.CheckLimits(tx, projectName)
+ 		}

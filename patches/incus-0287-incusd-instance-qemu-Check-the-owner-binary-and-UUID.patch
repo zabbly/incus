@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:37:19 -0500
+Subject: [PATCH] incusd/instance/qemu: Check the owner, binary and UUID
+ argument when looking for QEMU
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4355fba785f2651a340ba55a832136f6dcca6f8e)
+---
+ internal/server/instance/drivers/driver_qemu.go | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 03dbe478f1..1c28120222 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -6860,10 +6860,13 @@ func (d *qemu) pid() (int, error) {
+ 
+ 	// The QEMU binary name varies by distribution (e.g. qemu-kvm on EL systems).
+ 	isQemu := bytes.Contains(cmdLine, []byte("qemu-system")) || bytes.Contains(cmdLine, []byte("qemu-kvm"))
+-	instUUID := []byte(d.localConfig["volatile.uuid"])
++	instUUID := d.localConfig["volatile.uuid"]
++
++	// Match the whole argument as the UUID may also be part of another instance's name.
++	uuidArg := []byte("\x00-uuid\x00" + instUUID + "\x00")
+ 
+ 	// Without a UUID there is nothing to match the process against.
+-	if !isQemu || len(instUUID) == 0 || !bytes.Contains(cmdLine, instUUID) {
++	if !isQemu || instUUID == "" || !bytes.Contains(cmdLine, uuidArg) {
+ 		return -1, errQemuPIDMismatch
+ 	}
+ 

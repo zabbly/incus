@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:33:00 -0500
+Subject: [PATCH] incusd/instance_file: Only set owner and mode on files
+ created by the request
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit c1048210494c101cf74a9fe53302ac8d7456631c)
+---
+ cmd/incusd/instance_file.go | 36 +++++++++++++++++++++---------------
+ 1 file changed, 21 insertions(+), 15 deletions(-)
+
+diff --git a/cmd/incusd/instance_file.go b/cmd/incusd/instance_file.go
+index 823dd5f392..8626158eaa 100644
+--- a/cmd/incusd/instance_file.go
++++ b/cmd/incusd/instance_file.go
+@@ -582,8 +582,14 @@ func fileSFTPPost(client *sftp.Client, path string, r *http.Request, onSuccess f
+ 	case "file":
+ 		fileMode := os.O_RDWR
+ 
+-		if write == "overwrite" {
+-			fileMode |= os.O_CREATE | os.O_TRUNC
++		// Only a file created by this request gets the requested owner and mode.
++		_, err := client.Lstat(path)
++		created := err != nil && write == "overwrite"
++
++		if created {
++			fileMode |= os.O_CREATE | os.O_EXCL
++		} else if write == "overwrite" {
++			fileMode |= os.O_TRUNC
+ 		}
+ 
+ 		// Open/create the file.
+@@ -594,19 +600,7 @@ func fileSFTPPost(client *sftp.Client, path string, r *http.Request, onSuccess f
+ 
+ 		defer logger.WarnOnError(file.Close, "Failed to close file")
+ 
+-		// Go to the end of the file.
+-		_, err = file.Seek(0, io.SeekEnd)
+-		if err != nil {
+-			return response.InternalError(err)
+-		}
+-
+-		// Transfer the file into the instance.
+-		_, err = util.SafeCopy(file, r.Body)
+-		if err != nil {
+-			return response.InternalError(err)
+-		}
+-
+-		if !exists {
++		if created {
+ 			// Set file permissions.
+ 			if mode >= 0 {
+ 				err = file.Chmod(fs.FileMode(mode))
+@@ -624,6 +618,18 @@ func fileSFTPPost(client *sftp.Client, path string, r *http.Request, onSuccess f
+ 			}
+ 		}
+ 
++		// Go to the end of the file.
++		_, err = file.Seek(0, io.SeekEnd)
++		if err != nil {
++			return response.InternalError(err)
++		}
++
++		// Transfer the file into the instance.
++		_, err = util.SafeCopy(file, r.Body)
++		if err != nil {
++			return response.InternalError(err)
++		}
++
+ 		onSuccess()
+ 		return response.EmptySyncResponse
+ 	case "symlink":

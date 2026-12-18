@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:40:13 -0500
+Subject: [PATCH] incusd/network/address-set: Check usage before removing the
+ address sets of an ACL from OVN
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 19df121c31d5f0a43ecad4a91227b25ed7edaab6)
+---
+ internal/server/device/nic_ovn.go             |   2 +-
+ .../network/address-set/address_set_ovn.go    | 103 +++++++++++++-----
+ internal/server/network/driver_ovn.go         |   4 +-
+ 3 files changed, 77 insertions(+), 32 deletions(-)
+
+diff --git a/internal/server/device/nic_ovn.go b/internal/server/device/nic_ovn.go
+index 32e33cfbf3..7968e32203 100644
+--- a/internal/server/device/nic_ovn.go
++++ b/internal/server/device/nic_ovn.go
+@@ -1354,7 +1354,7 @@ func (d *nicOVN) Update(oldDevices deviceConfig.Devices, isRunning bool) error {
+ 		}
+ 
+ 		if len(removedACLs) > 0 {
+-			err := addressset.OVNDeleteAddressSetsViaACLs(d.state, d.logger, d.ovnnb, d.network.Project(), removedACLs)
++			err := addressset.OVNDeleteAddressSetsViaACLs(d.state, d.logger, d.ovnnb, d.network.Project(), removedACLs, d.inst, d.name, newACLs...)
+ 			if err != nil {
+ 				return fmt.Errorf("Failed removing unused OVN address sets: %w", err)
+ 			}
+diff --git a/internal/server/network/address-set/address_set_ovn.go b/internal/server/network/address-set/address_set_ovn.go
+index 2acb808c45..51cdab1615 100644
+--- a/internal/server/network/address-set/address_set_ovn.go
++++ b/internal/server/network/address-set/address_set_ovn.go
+@@ -5,12 +5,15 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net"
++	"slices"
+ 	"strings"
+ 
+ 	"github.com/lxc/incus/v7/internal/server/db"
+ 	dbCluster "github.com/lxc/incus/v7/internal/server/db/cluster"
++	"github.com/lxc/incus/v7/internal/server/instance"
+ 	"github.com/lxc/incus/v7/internal/server/network/ovn"
+ 	"github.com/lxc/incus/v7/internal/server/state"
++	"github.com/lxc/incus/v7/shared/api"
+ 	"github.com/lxc/incus/v7/shared/logger"
+ 	"github.com/lxc/incus/v7/shared/revert"
+ )
+@@ -27,26 +30,18 @@ func OVNEnsureAddressSetsViaACLs(s *state.State, l logger.Logger, client *ovn.NB
+ 	return OVNEnsureAddressSets(s, l, client, projectName, setsNames)
+ }
+ 
+-// OVNDeleteAddressSetsViaACLs remove address sets used by network ACLS.
+-func OVNDeleteAddressSetsViaACLs(s *state.State, l logger.Logger, client *ovn.NB, projectName string, ACLNames []string) error {
++// OVNDeleteAddressSetsViaACLs removes the address sets of the given ACLs from OVN if no longer in use (see OVNAddressSetDeleteIfUnused).
++func OVNDeleteAddressSetsViaACLs(s *state.State, l logger.Logger, client *ovn.NB, projectName string, ACLNames []string, ignoreUsageType any, ignoreUsageNicName string, keepACLs ...string) error {
+ 	setsNames, err := GetAddressSetsForACLs(s, projectName, ACLNames)
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	if len(setsNames) != 0 {
+-		for _, setName := range setsNames {
+-			addrSet, err := LoadByName(s, projectName, setName)
+-			if err != nil {
+-				return fmt.Errorf("Failed loading address set %q: %w", setName, err)
+-			}
+-
+-			err = client.DeleteAddressSet(context.TODO(), ovn.OVNAddressSet(fmt.Sprintf("incus_set%d", addrSet.ID())))
+-			if err != nil {
+-				return fmt.Errorf("Failed removing address set %q from OVN: %w", setName, err)
+-			}
+-
+-			l.Debug("Removed unused address set from OVN", logger.Ctx{"project": projectName, "addressSet": setName})
++	// The address sets may still be in use through other networks or NICs.
++	for _, setName := range setsNames {
++		err = OVNAddressSetDeleteIfUnused(s, l, client, projectName, setName, ignoreUsageType, ignoreUsageNicName, keepACLs...)
++		if err != nil {
++			return err
+ 		}
+ 	}
+ 
+@@ -230,31 +225,81 @@ func OVNEnsureAddressSets(s *state.State, l logger.Logger, client *ovn.NB, proje
+ }
+ 
+ // OVNAddressSetDeleteIfUnused checks if the specified address set is unused and if so, removes it from OVN.
+-func OVNAddressSetDeleteIfUnused(s *state.State, l logger.Logger, client *ovn.NB, projectName string, setName string) error {
++// Like acl.OVNPortGroupDeleteIfUnused, it can ignore an instance NIC or network and consider keepACLs as in use.
++func OVNAddressSetDeleteIfUnused(s *state.State, l logger.Logger, client *ovn.NB, projectName string, setName string, ignoreUsageType any, ignoreUsageNicName string, keepACLs ...string) error {
+ 	addrSet, err := LoadByName(s, projectName, setName)
+ 	if err != nil {
+ 		// If not found, it's either already deleted or doesn't exist, so nothing to do.
+ 		return nil
+ 	}
+ 
+-	// Get a list of networks that indirectly reference this address set via ACLs.
+-	asNets := map[string]AddressSetUsage{}
+-	err = AddressSetNetworkUsage(s, projectName, setName, addrSet.Info().Addresses, asNets)
++	// Get ACLs referencing this address set.
++	aclNames := []string{}
++	err = AddressSetUsedBy(s, projectName, func(aclName string) error {
++		aclNames = append(aclNames, aclName)
++		return nil
++	}, setName)
+ 	if err != nil {
+-		return fmt.Errorf("Failed getting address set network usage: %w", err)
++		return fmt.Errorf("Failed getting address set ACL usage: %w", err)
+ 	}
+ 
+-	// Separate out OVN networks from non-OVN networks for different handling.
+-	asOVNNets := map[string]AddressSetUsage{}
+-	for k, v := range asNets {
+-		if v.Type == "ovn" {
+-			delete(asNets, k)
+-			asOVNNets[k] = v
++	// Check if any of those ACLs is explicitly kept or is applied to an OVN network or to a NIC connected to one.
++	inUse := slices.ContainsFunc(aclNames, func(aclName string) bool {
++		return slices.Contains(keepACLs, aclName)
++	})
++
++	err = ACLUsedBy(s, projectName, func(ctx context.Context, tx *db.ClusterTx, matchedACLNames []string, usageType any, nicName string, nicConfig map[string]string) error {
++		var networkName string
++
++		switch u := usageType.(type) {
++		case db.InstanceArgs:
++			ignoreInst, isIgnoreInst := ignoreUsageType.(instance.Instance)
++
++			// Skip the device that the ACLs were just removed from.
++			if isIgnoreInst && ignoreInst.Name() == u.Name && ignoreInst.Project().Name == u.Project && ignoreUsageNicName == nicName {
++				return nil
++			}
++
++			networkName = nicConfig["network"]
++		case dbCluster.Profile:
++			networkName = nicConfig["network"]
++		case *api.Network:
++			ignoreNet, isIgnoreNet := ignoreUsageType.(*api.Network)
++
++			// Skip the network that the ACLs were just removed from.
++			if isIgnoreNet && ignoreNet.Name == u.Name {
++				return nil
++			}
++
++			networkName = u.Name
++		case *api.NetworkACL:
++			return nil // Nothing to do for ACL rules referencing us.
++		default:
++			return fmt.Errorf("Unrecognised usage type %T", u)
+ 		}
++
++		// NICs that aren't linked to a managed network can't be using an OVN network.
++		if networkName == "" {
++			return nil
++		}
++
++		_, network, _, err := tx.GetNetworkInAnyState(ctx, projectName, networkName)
++		if err != nil {
++			return fmt.Errorf("Failed to load network %q: %w", networkName, err)
++		}
++
++		if network.Type == "ovn" {
++			inUse = true
++		}
++
++		return nil
++	}, aclNames...)
++	if err != nil {
++		return fmt.Errorf("Failed getting address set network usage: %w", err)
+ 	}
+ 
+-	if len(asOVNNets) > 0 {
+-		l.Debug("Address set still in use, skipping removal", logger.Ctx{"project": projectName, "addressSet": setName, "usedByCount": len(asOVNNets)})
++	if inUse {
++		l.Debug("Address set still in use, skipping removal", logger.Ctx{"project": projectName, "addressSet": setName})
+ 		return nil
+ 	}
+ 
+@@ -294,7 +339,7 @@ func OVNAddressSetsDeleteIfUnused(s *state.State, l logger.Logger, client *ovn.N
+ 		}
+ 
+ 		l.Debug("Trying to remove: ", logger.Ctx{"set": set})
+-		err = OVNAddressSetDeleteIfUnused(s, l, client, projectName, set.Name)
++		err = OVNAddressSetDeleteIfUnused(s, l, client, projectName, set.Name, nil, "")
+ 		if err != nil {
+ 			return err
+ 		}
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index 869a64cc45..40fa2fb550 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -4716,7 +4716,7 @@ func (n *ovn) Delete(clientType request.ClientType) error {
+ 		securityACLS := util.SplitNTrimSpace(n.config["security.acls"], ",", -1, true)
+ 
+ 		// Load address sets referenced by ACLs.
+-		err = addressset.OVNDeleteAddressSetsViaACLs(n.state, n.logger, n.ovnnb, n.Project(), securityACLS)
++		err = addressset.OVNDeleteAddressSetsViaACLs(n.state, n.logger, n.ovnnb, n.Project(), securityACLS, &api.Network{Name: n.name}, "")
+ 		if err != nil {
+ 			return fmt.Errorf("Failed deleting address sets for security ACLs in OVN for network: %w", err)
+ 		}
+@@ -5555,7 +5555,7 @@ func (n *ovn) Update(newNetwork api.NetworkPut, targetNode string, clientType re
+ 				}
+ 
+ 				if len(removedACLs) > 0 {
+-					err = addressset.OVNDeleteAddressSetsViaACLs(n.state, n.logger, n.ovnnb, n.Project(), removedACLs)
++					err = addressset.OVNDeleteAddressSetsViaACLs(n.state, n.logger, n.ovnnb, n.Project(), removedACLs, &api.Network{Name: n.name}, "", newACLs...)
+ 					if err != nil {
+ 						return fmt.Errorf("Failed to delete address set for removed ACLs are configured in OVN for network: %w", err)
+ 					}

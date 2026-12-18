@@ -1,0 +1,550 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:24:02 -0500
+Subject: [PATCH] incusd: Allow cancelling backups, image publishing and push
+ mode migrations
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Operations are now checked against the instance, volume or bucket that
+their backups and snapshots belong to.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 89b32283deefb01a935c7e64eb04dbd6c20bb404)
+---
+ cmd/incusd/backup.go                          |  24 +++-
+ cmd/incusd/images.go                          |  25 +++-
+ cmd/incusd/instance_backup.go                 |  20 +++-
+ cmd/incusd/instance_post.go                   |   2 +-
+ cmd/incusd/instance_snapshot.go               |   2 +-
+ cmd/incusd/instances_post.go                  |   2 +-
+ cmd/incusd/operations.go                      | 111 +++++++++++++++++-
+ cmd/incusd/storage_buckets_backup.go          |  20 +++-
+ cmd/incusd/storage_volumes.go                 |   4 +-
+ cmd/incusd/storage_volumes_backup.go          |  20 +++-
+ .../server/db/operationtype/operation_type.go |   8 +-
+ test/suites/backup.sh                         |   4 +-
+ 12 files changed, 218 insertions(+), 24 deletions(-)
+
+diff --git a/cmd/incusd/backup.go b/cmd/incusd/backup.go
+index 9ea5191868..6118a34d5a 100644
+--- a/cmd/incusd/backup.go
++++ b/cmd/incusd/backup.go
+@@ -88,7 +88,7 @@ func backupDecompress(decomArgs []string, tarFile *os.File, budget int64) error
+ }
+ 
+ // Create a new backup.
+-func backupCreate(s *state.State, args db.InstanceBackup, sourceInst instance.Instance, op *operations.Operation, writer *io.PipeWriter) error {
++func backupCreate(ctx context.Context, s *state.State, args db.InstanceBackup, sourceInst instance.Instance, op *operations.Operation, writer *io.PipeWriter) error {
+ 	l := logger.AddContext(logger.Ctx{"project": sourceInst.Project().Name, "instance": sourceInst.Name(), "name": args.Name})
+ 	l.Debug("Instance backup started")
+ 	defer l.Debug("Instance backup finished")
+@@ -221,6 +221,11 @@ func backupCreate(s *state.State, args db.InstanceBackup, sourceInst instance.In
+ 	// Create the tarball.
+ 	tarPipeReader, tarPipeWriter := io.Pipe()
+ 	defer logger.WarnOnError(tarPipeWriter.Close, "Failed to close tarball pipe writer") // Ensure that go routine below always ends.
++
++	// Fail any further tarball writes once the backup gets cancelled.
++	stop := context.AfterFunc(ctx, func() { _ = tarPipeReader.CloseWithError(ctx.Err()) })
++	defer stop()
++
+ 	tarWriter := instancewriter.NewInstanceTarWriter(tarPipeWriter, idmapSet)
+ 
+ 	// Setup tar writer go routine, with optional compression.
+@@ -462,7 +467,7 @@ func pruneExpiredInstanceBackups(ctx context.Context, s *state.State) error {
+ 	return nil
+ }
+ 
+-func volumeBackupCreate(s *state.State, args db.StoragePoolVolumeBackup, projectName string, poolName string, volumeName string, writer *io.PipeWriter) error {
++func volumeBackupCreate(ctx context.Context, s *state.State, args db.StoragePoolVolumeBackup, projectName string, poolName string, volumeName string, writer *io.PipeWriter) error {
+ 	l := logger.AddContext(logger.Ctx{"project": projectName, "storage_volume": volumeName, "name": args.Name})
+ 	l.Debug("Volume backup started")
+ 	defer l.Debug("Volume backup finished")
+@@ -581,6 +586,10 @@ func volumeBackupCreate(s *state.State, args db.StoragePoolVolumeBackup, project
+ 
+ 	// If dealing with an ISO volume, we want to return it unaltered.
+ 	if contentType == drivers.ContentTypeISO {
++		// Fail any further writes once the backup gets cancelled.
++		stop := context.AfterFunc(ctx, func() { _ = fileWriter.Close() })
++		defer stop()
++
+ 		err = pool.BackupCustomVolume(projectName, volumeName, instancewriter.NewInstanceRawWriter(fileWriter), backup.DefaultBackupPrefix, backupRow.OptimizedStorage, !backupRow.VolumeOnly, nil)
+ 		if err != nil {
+ 			return fmt.Errorf("Backup create: %w", err)
+@@ -590,6 +599,10 @@ func volumeBackupCreate(s *state.State, args db.StoragePoolVolumeBackup, project
+ 		tarPipeReader, tarPipeWriter := io.Pipe()
+ 		defer logger.WarnOnError(tarPipeWriter.Close, "Failed to close tarball pipe writer") // Ensure that go routine below always ends.
+ 
++		// Fail any further tarball writes once the backup gets cancelled.
++		stop := context.AfterFunc(ctx, func() { _ = tarPipeReader.CloseWithError(ctx.Err()) })
++		defer stop()
++
+ 		tarWriter := instancewriter.NewInstanceTarWriter(tarPipeWriter, nil)
+ 
+ 		// Setup tar writer go routine, with optional compression.
+@@ -754,7 +767,7 @@ func pruneExpiredStorageVolumeBackups(ctx context.Context, s *state.State) error
+ 	return nil
+ }
+ 
+-func bucketBackupCreate(s *state.State, args db.StoragePoolBucketBackup, projectName string, poolName string, bucketName string, writer *io.PipeWriter) error {
++func bucketBackupCreate(ctx context.Context, s *state.State, args db.StoragePoolBucketBackup, projectName string, poolName string, bucketName string, writer *io.PipeWriter) error {
+ 	l := logger.AddContext(logger.Ctx{"project": projectName, "storage_bucket": bucketName, "name": args.Name})
+ 	l.Debug("Bucket backup started")
+ 	defer l.Debug("Bucket backup finished")
+@@ -852,6 +865,11 @@ func bucketBackupCreate(s *state.State, args db.StoragePoolBucketBackup, project
+ 	// Create the tarball.
+ 	tarPipeReader, tarPipeWriter := io.Pipe()
+ 	defer logger.WarnOnError(tarPipeWriter.Close, "Failed to close tarball pipe writer") // Ensure that go routine below always ends.
++
++	// Fail any further tarball writes once the backup gets cancelled.
++	stop := context.AfterFunc(ctx, func() { _ = tarPipeReader.CloseWithError(ctx.Err()) })
++	defer stop()
++
+ 	tarWriter := instancewriter.NewInstanceTarWriter(tarPipeWriter, nil)
+ 
+ 	// Setup tar writer go routine, with optional compression.
+diff --git a/cmd/incusd/images.go b/cmd/incusd/images.go
+index 73d324768f..1f677a6e6d 100644
+--- a/cmd/incusd/images.go
++++ b/cmd/incusd/images.go
+@@ -460,6 +460,13 @@ func imgPostInstanceInfo(ctx context.Context, s *state.State, r *http.Request, r
+ 		rootfsWriter = io.MultiWriter(rootfsProgressWriter)
+ 	}
+ 
++	// Fail any further export writes once the operation gets cancelled.
++	stop := context.AfterFunc(ctx, func() {
++		_ = metaProgressWriter.Close()
++		_ = rootfsProgressWriter.Close()
++	})
++	defer stop()
++
+ 	// Tracker instance for the export phase.
+ 	tracker := &ioprogress.ProgressTracker{
+ 		Handler: func(value, speed int64) {
+@@ -1462,11 +1469,15 @@ func imagesPost(d *Daemon, r *http.Request) response.Response {
+ 		}
+ 	}
+ 
++	publishCtx, publishCancel := context.WithCancel(context.Background())
++
+ 	// Begin background operation
+ 	run := func(op *operations.Operation) error {
+ 		var err error
+ 		var info *api.Image
+ 
++		defer publishCancel()
++
+ 		// Setup the cleanup function
+ 		defer cleanup(builddir, post)
+ 
+@@ -1483,7 +1494,7 @@ func imagesPost(d *Daemon, r *http.Request) response.Response {
+ 				info, err = imgPostURLInfo(context.TODO(), s, r, req, op, projectName, budget)
+ 			default:
+ 				/* Processing image creation from container */
+-				info, err = imgPostInstanceInfo(context.TODO(), s, r, req, op, builddir, budget)
++				info, err = imgPostInstanceInfo(publishCtx, s, r, req, op, builddir, budget)
+ 			}
+ 		}
+ 
+@@ -1593,7 +1604,17 @@ func imagesPost(d *Daemon, r *http.Request) response.Response {
+ 		}
+ 	}
+ 
+-	op, err := operations.OperationCreate(s, projectName, operations.OperationClassTask, operationtype.ImageDownload, nil, metadata, run, nil, nil, r)
++	// Publishing an instance can take arbitrarily long, so allow cancelling it.
++	var cancel func(op *operations.Operation) error
++	if !imageUpload && req.Source.Type != "image" && req.Source.Type != "url" {
++		cancel = func(op *operations.Operation) error {
++			publishCancel()
++
++			return nil
++		}
++	}
++
++	op, err := operations.OperationCreate(s, projectName, operations.OperationClassTask, operationtype.ImageDownload, nil, metadata, run, cancel, nil, r)
+ 	if err != nil {
+ 		cleanup(builddir, post)
+ 		return response.InternalError(err)
+diff --git a/cmd/incusd/instance_backup.go b/cmd/incusd/instance_backup.go
+index b3f1af9aa2..8a20d8fe4f 100644
+--- a/cmd/incusd/instance_backup.go
++++ b/cmd/incusd/instance_backup.go
+@@ -385,7 +385,11 @@ func instanceBackupsPost(d *Daemon, r *http.Request) response.Response {
+ 		fullName = name + internalInstance.SnapshotDelimiter + req.Name
+ 	}
+ 
++	backupCtx, backupCancel := context.WithCancel(context.Background())
++
+ 	backup := func(op *operations.Operation) error {
++		defer backupCancel()
++
+ 		args := db.InstanceBackup{
+ 			Name:                 fullName,
+ 			InstanceID:           inst.ID(),
+@@ -410,7 +414,7 @@ func instanceBackupsPost(d *Daemon, r *http.Request) response.Response {
+ 		}
+ 
+ 		// Create the backup.
+-		err := backupCreate(s, args, inst, op, writer)
++		err := backupCreate(backupCtx, s, args, inst, op, writer)
+ 		if err != nil {
+ 			// If we receive a pipe closed error, we first check for an explicit error returned by the
+ 			// reader.
+@@ -449,8 +453,20 @@ func instanceBackupsPost(d *Daemon, r *http.Request) response.Response {
+ 		resources["backups"] = []api.URL{*api.NewURL().Path(version.APIVersion, "instances", name, "backups", req.Name)}
+ 	}
+ 
++	// Creating a backup can take arbitrarily long, so allow cancelling it.
++	cancel := func(op *operations.Operation) error {
++		// Make the consumer of a piped backup fail rather than see a clean end.
++		if reader != nil {
++			_ = reader.Close()
++		}
++
++		backupCancel()
++
++		return nil
++	}
++
+ 	op, err := operations.OperationCreate(s, projectName, operations.OperationClassTask,
+-		operationtype.BackupCreate, resources, nil, backup, nil, nil, r)
++		operationtype.BackupCreate, resources, nil, backup, cancel, nil, r)
+ 	if err != nil {
+ 		return response.InternalError(err)
+ 	}
+diff --git a/cmd/incusd/instance_post.go b/cmd/incusd/instance_post.go
+index a55b1f2fde..9dd829dd7a 100644
+--- a/cmd/incusd/instance_post.go
++++ b/cmd/incusd/instance_post.go
+@@ -596,7 +596,7 @@ func instancePost(d *Daemon, r *http.Request) response.Response {
+ 
+ 	if req.Target != nil {
+ 		// Push mode.
+-		op, err := operations.OperationCreate(s, projectName, operations.OperationClassTask, operationtype.InstanceMigrate, resources, nil, run, nil, nil, r)
++		op, err := operations.OperationCreate(s, projectName, operations.OperationClassTask, operationtype.InstanceMigrate, resources, nil, run, cancel, nil, r)
+ 		if err != nil {
+ 			return response.InternalError(err)
+ 		}
+diff --git a/cmd/incusd/instance_snapshot.go b/cmd/incusd/instance_snapshot.go
+index 08c8206d78..9ce49e18a8 100644
+--- a/cmd/incusd/instance_snapshot.go
++++ b/cmd/incusd/instance_snapshot.go
+@@ -793,7 +793,7 @@ func snapshotPost(s *state.State, r *http.Request, snapInst instance.Instance) r
+ 
+ 		if req.Target != nil {
+ 			// Push mode.
+-			op, err := operations.OperationCreate(s, snapInst.Project().Name, operations.OperationClassTask, operationtype.SnapshotTransfer, resources, nil, run, nil, nil, r)
++			op, err := operations.OperationCreate(s, snapInst.Project().Name, operations.OperationClassTask, operationtype.SnapshotTransfer, resources, nil, run, ws.Cancel, nil, r)
+ 			if err != nil {
+ 				return response.InternalError(err)
+ 			}
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index 58b4ce56c9..e48024516f 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -740,7 +740,7 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 			return response.InternalError(err)
+ 		}
+ 	} else {
+-		op, err = operations.OperationCreate(s, projectName, operations.OperationClassTask, operationtype.InstanceCreate, resources, nil, run, nil, nil, r)
++		op, err = operations.OperationCreate(s, projectName, operations.OperationClassTask, operationtype.InstanceCreate, resources, nil, run, sink.Cancel, nil, r)
+ 		if err != nil {
+ 			return response.InternalError(err)
+ 		}
+diff --git a/cmd/incusd/operations.go b/cmd/incusd/operations.go
+index 41950eca89..111ef54fe4 100644
+--- a/cmd/incusd/operations.go
++++ b/cmd/incusd/operations.go
+@@ -17,9 +17,11 @@ import (
+ 	"github.com/lxc/incus/v7/internal/server/db/operationtype"
+ 	"github.com/lxc/incus/v7/internal/server/lifecycle"
+ 	"github.com/lxc/incus/v7/internal/server/operations"
++	"github.com/lxc/incus/v7/internal/server/project"
+ 	"github.com/lxc/incus/v7/internal/server/request"
+ 	"github.com/lxc/incus/v7/internal/server/response"
+ 	"github.com/lxc/incus/v7/internal/server/state"
++	storagePools "github.com/lxc/incus/v7/internal/server/storage"
+ 	"github.com/lxc/incus/v7/internal/server/task"
+ 	localUtil "github.com/lxc/incus/v7/internal/server/util"
+ 	"github.com/lxc/incus/v7/shared/api"
+@@ -166,14 +168,52 @@ func operationCheckPermission(s *state.State, r *http.Request, op *operations.Op
+ 			if objectType != auth.ObjectTypeProject {
+ 				var err error
+ 
+-				_, _, _, pathArgs, err = dbCluster.URLToEntityType(u.String())
++				rawURL := u.String()
++
++				// Bucket backups have no entity type, check them through their bucket.
++				if objectType == auth.ObjectTypeStorageBucket {
++					rawURL, _, _ = strings.Cut(rawURL, "/backups/")
++				}
++
++				_, _, _, pathArgs, err = dbCluster.URLToEntityType(rawURL)
+ 				if err != nil {
+ 					return fmt.Errorf("Unable to parse operation resource URL: %w", err)
+ 				}
+ 			}
+ 
++			objectProject := projectName
++
++			// Check backups and snapshots through the object they belong to.
++			switch objectType {
++			case auth.ObjectTypeInstance:
++				pathArgs = pathArgs[:min(len(pathArgs), 1)]
++			case auth.ObjectTypeStorageVolume:
++				pathArgs = pathArgs[:min(len(pathArgs), 3)]
++
++				// Volumes are known by their effective project and location.
++				if len(pathArgs) == 3 {
++					var err error
++
++					objectProject, pathArgs, err = operationExpandVolume(r.Context(), s, projectName, pathArgs)
++					if err != nil {
++						return err
++					}
++				}
++
++			case auth.ObjectTypeStorageBucket:
++				// Buckets are known by their effective project and location.
++				if len(pathArgs) == 2 {
++					var err error
++
++					objectProject, pathArgs, err = operationExpandBucket(r.Context(), s, projectName, pathArgs)
++					if err != nil {
++						return err
++					}
++				}
++			}
++
+ 			// Check that the access is allowed.
+-			object, err := auth.NewObject(objectType, projectName, pathArgs...)
++			object, err := auth.NewObject(objectType, objectProject, pathArgs...)
+ 			if err != nil {
+ 				return fmt.Errorf("Unable to create authorization object for operation: %w", err)
+ 			}
+@@ -188,6 +228,73 @@ func operationCheckPermission(s *state.State, r *http.Request, op *operations.Op
+ 	return nil
+ }
+ 
++// operationExpandVolume returns the effective project and path arguments (with location) of a volume.
++func operationExpandVolume(ctx context.Context, s *state.State, projectName string, pathArgs []string) (string, []string, error) {
++	volumeType, err := storagePools.VolumeTypeNameToDBType(pathArgs[1])
++	if err != nil {
++		return "", nil, err
++	}
++
++	projectName, err = project.StorageVolumeProject(s.DB.Cluster, projectName, volumeType)
++	if err != nil {
++		return "", nil, err
++	}
++
++	// The location field is only relevant in clusters.
++	if !s.ServerClustered {
++		return projectName, pathArgs, nil
++	}
++
++	var nodes []db.NodeInfo
++
++	err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
++		poolID, err := tx.GetStoragePoolID(ctx, pathArgs[0])
++		if err != nil {
++			return err
++		}
++
++		nodes, err = tx.GetStorageVolumeNodes(ctx, poolID, projectName, pathArgs[2], volumeType)
++
++		return err
++	})
++	if err != nil || len(nodes) != 1 {
++		return projectName, pathArgs, nil
++	}
++
++	return projectName, append(pathArgs, nodes[0].Name), nil
++}
++
++// operationExpandBucket returns the effective project and path arguments (with location) of a bucket.
++func operationExpandBucket(ctx context.Context, s *state.State, projectName string, pathArgs []string) (string, []string, error) {
++	projectName, err := project.StorageBucketProject(ctx, s.DB.Cluster, projectName)
++	if err != nil {
++		return "", nil, err
++	}
++
++	// The location field is only relevant in clusters.
++	if !s.ServerClustered {
++		return projectName, pathArgs, nil
++	}
++
++	var bucket *db.StorageBucket
++
++	err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
++		poolID, err := tx.GetStoragePoolID(ctx, pathArgs[0])
++		if err != nil {
++			return err
++		}
++
++		bucket, err = tx.GetStoragePoolBucket(ctx, poolID, projectName, false, pathArgs[1])
++
++		return err
++	})
++	if err != nil || bucket.Location == "" {
++		return projectName, pathArgs, nil
++	}
++
++	return projectName, append(pathArgs, bucket.Location), nil
++}
++
+ // operationCheckCancelAccess checks whether the requestor may cancel the operation.
+ func operationCheckCancelAccess(s *state.State, r *http.Request, op *operations.Operation) error {
+ 	err := operationCheckTokenAccess(s, r, op)
+diff --git a/cmd/incusd/storage_buckets_backup.go b/cmd/incusd/storage_buckets_backup.go
+index c861820a50..c14ed81b54 100644
+--- a/cmd/incusd/storage_buckets_backup.go
++++ b/cmd/incusd/storage_buckets_backup.go
+@@ -473,7 +473,11 @@ func storagePoolBucketBackupsPost(d *Daemon, r *http.Request) response.Response
+ 		fullName = bucketName + internalInstance.SnapshotDelimiter + req.Name
+ 	}
+ 
++	backupCtx, backupCancel := context.WithCancel(context.Background())
++
+ 	do := func(op *operations.Operation) error {
++		defer backupCancel()
++
+ 		args := db.StoragePoolBucketBackup{
+ 			Name:         fullName,
+ 			BucketID:     bucket.ID,
+@@ -485,7 +489,7 @@ func storagePoolBucketBackupsPost(d *Daemon, r *http.Request) response.Response
+ 		}
+ 
+ 		// Create the backup.
+-		err := bucketBackupCreate(s, args, projectName, poolName, bucketName, writer)
++		err := bucketBackupCreate(backupCtx, s, args, projectName, poolName, bucketName, writer)
+ 		if err != nil {
+ 			// In order to actually fail piped exports, we use a dirty trick where we close the reader.
+ 			// This doesn't provide a clean error message in the case of direct backups, but it is a
+@@ -508,7 +512,19 @@ func storagePoolBucketBackupsPost(d *Daemon, r *http.Request) response.Response
+ 		resources["backups"] = []api.URL{*api.NewURL().Path(version.APIVersion, "storage-pools", poolName, "buckets", bucketName, "backups", req.Name)}
+ 	}
+ 
+-	op, err := operations.OperationCreate(s, request.ProjectParam(r), operations.OperationClassTask, operationtype.BucketBackupCreate, resources, nil, do, nil, nil, r)
++	// Creating a backup can take arbitrarily long, so allow cancelling it.
++	cancel := func(op *operations.Operation) error {
++		// Make the consumer of a piped backup fail rather than see a clean end.
++		if reader != nil {
++			_ = reader.Close()
++		}
++
++		backupCancel()
++
++		return nil
++	}
++
++	op, err := operations.OperationCreate(s, request.ProjectParam(r), operations.OperationClassTask, operationtype.BucketBackupCreate, resources, nil, do, cancel, nil, r)
+ 	if err != nil {
+ 		return response.InternalError(err)
+ 	}
+diff --git a/cmd/incusd/storage_volumes.go b/cmd/incusd/storage_volumes.go
+index 54186ade87..14199774fa 100644
+--- a/cmd/incusd/storage_volumes.go
++++ b/cmd/incusd/storage_volumes.go
+@@ -1309,7 +1309,7 @@ func doVolumeMigration(s *state.State, r *http.Request, requestProjectName strin
+ 			return response.InternalError(err)
+ 		}
+ 	} else {
+-		op, err = operations.OperationCreate(s, requestProjectName, operations.OperationClassTask, operationtype.VolumeCopy, resources, nil, run, nil, nil, r)
++		op, err = operations.OperationCreate(s, requestProjectName, operations.OperationClassTask, operationtype.VolumeCopy, resources, nil, run, sink.Cancel, nil, r)
+ 		if err != nil {
+ 			return response.InternalError(err)
+ 		}
+@@ -1932,7 +1932,7 @@ func storagePoolVolumeTypePostMigration(s *state.State, r *http.Request, request
+ 
+ 	if req.Target != nil {
+ 		// Push mode.
+-		op, err := operations.OperationCreate(s, requestProjectName, operations.OperationClassTask, operationtype.VolumeMigrate, resources, nil, run, nil, nil, r)
++		op, err := operations.OperationCreate(s, requestProjectName, operations.OperationClassTask, operationtype.VolumeMigrate, resources, nil, run, ws.Cancel, nil, r)
+ 		if err != nil {
+ 			return response.InternalError(err)
+ 		}
+diff --git a/cmd/incusd/storage_volumes_backup.go b/cmd/incusd/storage_volumes_backup.go
+index 45bd77008b..783ff2f365 100644
+--- a/cmd/incusd/storage_volumes_backup.go
++++ b/cmd/incusd/storage_volumes_backup.go
+@@ -542,7 +542,11 @@ func storagePoolVolumeTypeCustomBackupsPost(d *Daemon, r *http.Request) response
+ 		fullName = volumeName + internalInstance.SnapshotDelimiter + req.Name
+ 	}
+ 
++	backupCtx, backupCancel := context.WithCancel(context.Background())
++
+ 	backup := func(op *operations.Operation) error {
++		defer backupCancel()
++
+ 		args := db.StoragePoolVolumeBackup{
+ 			Name:                 fullName,
+ 			VolumeID:             dbVolume.ID,
+@@ -566,7 +570,7 @@ func storagePoolVolumeTypeCustomBackupsPost(d *Daemon, r *http.Request) response
+ 		}
+ 
+ 		// Create the backup.
+-		err := volumeBackupCreate(s, args, projectName, poolName, volumeName, writer)
++		err := volumeBackupCreate(backupCtx, s, args, projectName, poolName, volumeName, writer)
+ 		if err != nil {
+ 			// If we receive a pipe closed error, we first check for an explicit error returned by the
+ 			// reader.
+@@ -607,7 +611,19 @@ func storagePoolVolumeTypeCustomBackupsPost(d *Daemon, r *http.Request) response
+ 		resources["backups"] = []api.URL{*api.NewURL().Path(version.APIVersion, "storage-pools", poolName, "volumes", volumeTypeName, volumeName, "backups", req.Name)}
+ 	}
+ 
+-	op, err := operations.OperationCreate(s, request.ProjectParam(r), operations.OperationClassTask, operationtype.CustomVolumeBackupCreate, resources, nil, backup, nil, nil, r)
++	// Creating a backup can take arbitrarily long, so allow cancelling it.
++	cancel := func(op *operations.Operation) error {
++		// Make the consumer of a piped backup fail rather than see a clean end.
++		if reader != nil {
++			_ = reader.Close()
++		}
++
++		backupCancel()
++
++		return nil
++	}
++
++	op, err := operations.OperationCreate(s, request.ProjectParam(r), operations.OperationClassTask, operationtype.CustomVolumeBackupCreate, resources, nil, backup, cancel, nil, r)
+ 	if err != nil {
+ 		return response.InternalError(err)
+ 	}
+diff --git a/internal/server/db/operationtype/operation_type.go b/internal/server/db/operationtype/operation_type.go
+index bf27e3bdf8..49bf620333 100644
+--- a/internal/server/db/operationtype/operation_type.go
++++ b/internal/server/db/operationtype/operation_type.go
+@@ -303,13 +303,13 @@ func (t Type) Permission() (auth.ObjectType, auth.Entitlement) {
+ 		return auth.ObjectTypeStorageVolume, auth.EntitlementCanEdit
+ 
+ 	case BucketBackupCreate:
+-		return auth.ObjectTypeStorageVolume, auth.EntitlementCanManageBackups
++		return auth.ObjectTypeStorageBucket, auth.EntitlementCanEdit
+ 	case BucketBackupRemove:
+-		return auth.ObjectTypeStorageVolume, auth.EntitlementCanManageBackups
++		return auth.ObjectTypeStorageBucket, auth.EntitlementCanManageBackups
+ 	case BucketBackupRename:
+-		return auth.ObjectTypeStorageVolume, auth.EntitlementCanManageBackups
++		return auth.ObjectTypeStorageBucket, auth.EntitlementCanManageBackups
+ 	case BucketBackupRestore:
+-		return auth.ObjectTypeStorageVolume, auth.EntitlementCanEdit
++		return auth.ObjectTypeStorageBucket, auth.EntitlementCanEdit
+ 
+ 	default:
+ 		return "", ""
+diff --git a/test/suites/backup.sh b/test/suites/backup.sh
+index 2c1d4e973d..0fff9afb3c 100644
+--- a/test/suites/backup.sh
++++ b/test/suites/backup.sh
+@@ -979,8 +979,8 @@ test_backup_volume_expiry() {
+ 
+     # Create storage volume backups using the API directly.
+     # The first one is created with an expiry date, the second one never expires.
+-    incus query -X POST -d '{\"expires_at\":\"2023-07-17T00:00:00Z\"}' /1.0/storage-pools/"${poolName}"/volumes/custom/vol1/backups
+-    incus query -X POST -d '{}' /1.0/storage-pools/"${poolName}"/volumes/custom/vol1/backups
++    incus query -X POST --wait -d '{\"expires_at\":\"2023-07-17T00:00:00Z\"}' /1.0/storage-pools/"${poolName}"/volumes/custom/vol1/backups
++    incus query -X POST --wait -d '{}' /1.0/storage-pools/"${poolName}"/volumes/custom/vol1/backups
+ 
+     # Check that both backups are listed.
+     [ "$(incus query /1.0/storage-pools/"${poolName}"/volumes/custom/vol1/backups | jq '.[]' | wc -l)" -eq 2 ]

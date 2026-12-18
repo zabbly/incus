@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:51:59 -0500
+Subject: [PATCH] incusd/storage_volumes: Create the cross-member copy
+ operation in the request's project
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 71e2658f23527c0b393fa91b31e479b99a6e9d32)
+---
+ cmd/incusd/storage_volumes.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/cmd/incusd/storage_volumes.go b/cmd/incusd/storage_volumes.go
+index c44d040043..54186ade87 100644
+--- a/cmd/incusd/storage_volumes.go
++++ b/cmd/incusd/storage_volumes.go
+@@ -1143,7 +1143,7 @@ func clusterCopyCustomVolumeInternal(s *state.State, r *http.Request, sourceAddr
+ 	req.Source.Websockets = websockets
+ 	req.Source.Project = ""
+ 
+-	return doVolumeMigration(s, r, req.Source.Project, projectName, poolName, req)
++	return doVolumeMigration(s, r, request.ProjectParam(r), projectName, poolName, req)
+ }
+ 
+ func doCustomVolumeRefresh(s *state.State, r *http.Request, requestProjectName string, projectName string, poolName string, req *api.StorageVolumesPost) response.Response {

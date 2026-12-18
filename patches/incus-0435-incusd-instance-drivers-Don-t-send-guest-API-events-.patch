@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:00:51 -0500
+Subject: [PATCH] incusd/instance/drivers: Don't send guest API events when the
+ guest API is disabled
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit db537d1ccb61fda173a9e2ddc4cc2c7dc23bab36)
+---
+ .../server/instance/drivers/driver_lxc.go     |  5 ++++
+ .../server/instance/drivers/driver_qemu.go    | 24 +++++++++++++++++++
+ 2 files changed, 29 insertions(+)
+
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 78696af2b6..dbcbe18c75 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -1519,6 +1519,11 @@ func (d *lxc) IdmappedStorage(fspath string, fstype string) idmap.StorageType {
+ }
+ 
+ func (d *lxc) devIncusEventSend(eventType string, eventMessage map[string]any) error {
++	// Streams opened before the guest API was disabled may still be listening.
++	if util.IsFalse(d.expandedConfig["security.guestapi"]) {
++		return nil
++	}
++
+ 	event := jmap.Map{}
+ 	event["type"] = eventType
+ 	event["timestamp"] = time.Now()
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index a4da15bb18..1a9d564237 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -11850,7 +11850,31 @@ func (d *qemu) UpdateBackupFile() error {
+ 	return pool.UpdateInstanceBackupFile(d, true, nil)
+ }
+ 
++// devIncusEventMessage returns the part of the event the guest may receive or nil if it may not receive any.
++func (d *qemu) devIncusEventMessage(eventType string, eventMessage map[string]any) map[string]any {
++	if !util.IsFalse(d.expandedConfig["security.guestapi"]) {
++		return eventMessage
++	}
++
++	// The agent needs to know about path based disks regardless of the guest API, to handle their mounts.
++	dev, ok := eventMessage["config"].(deviceConfig.Device)
++	if eventType != "device" || !ok || dev["type"] != "disk" || dev["path"] == "" {
++		return nil
++	}
++
++	return map[string]any{
++		"action": eventMessage["action"],
++		"name":   eventMessage["name"],
++		"config": deviceConfig.Device{"type": dev["type"], "path": dev["path"]},
++	}
++}
++
+ func (d *qemu) devIncusEventSend(eventType string, eventMessage map[string]any) error {
++	eventMessage = d.devIncusEventMessage(eventType, eventMessage)
++	if eventMessage == nil {
++		return nil
++	}
++
+ 	event := jmap.Map{}
+ 	event["type"] = eventType
+ 	event["timestamp"] = time.Now()

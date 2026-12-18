@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:33:54 -0500
+Subject: [PATCH] incusd/storage/btrfs: Don't follow symlinks when setting
+ received subvolumes read-only
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 30f34a88758d2c1e3eff0d9b83fb4213542b47b7)
+---
+ .../storage/drivers/driver_btrfs_volumes.go   | 20 ++++++-------------
+ 1 file changed, 6 insertions(+), 14 deletions(-)
+
+diff --git a/internal/server/storage/drivers/driver_btrfs_volumes.go b/internal/server/storage/drivers/driver_btrfs_volumes.go
+index b2f48c5d5e..28d14e297a 100644
+--- a/internal/server/storage/drivers/driver_btrfs_volumes.go
++++ b/internal/server/storage/drivers/driver_btrfs_volumes.go
+@@ -450,13 +450,9 @@ func (d *btrfs) CreateVolumeFromBackup(vol Volume, srcBackup backup.Info, srcDat
+ 			v, _ = vol.NewSnapshot(subVol.Snapshot)
+ 		}
+ 
+-		path, err := d.subvolumePath(v.MountPath(), subVol.Path)
+-		if err != nil {
+-			return nil, nil, err
+-		}
+-
+-		d.logger.Debug("Setting subvolume readonly", logger.Ctx{"name": v.name, "path": path})
+-		err = d.setSubvolumeReadonlyProperty(path, true)
++		// Earlier subvolumes are in place by now and may hold symlinks.
++		d.logger.Debug("Setting subvolume readonly", logger.Ctx{"name": v.name, "path": subVol.Path})
++		err = d.setNestedSubvolumeReadonlyProperty(v.MountPath(), subVol.Path, true)
+ 		if err != nil {
+ 			return nil, nil, err
+ 		}
+@@ -858,13 +854,9 @@ func (d *btrfs) createVolumeFromMigrationOptimized(vol Volume, conn io.ReadWrite
+ 			v, _ = vol.NewSnapshot(subVol.Snapshot)
+ 		}
+ 
+-		path, err := d.subvolumePath(v.MountPath(), subVol.Path)
+-		if err != nil {
+-			return err
+-		}
+-
+-		d.logger.Debug("Setting subvolume readonly", logger.Ctx{"name": v.name, "path": path})
+-		err = d.setSubvolumeReadonlyProperty(path, true)
++		// Earlier subvolumes are in place by now and may hold symlinks.
++		d.logger.Debug("Setting subvolume readonly", logger.Ctx{"name": v.name, "path": subVol.Path})
++		err = d.setNestedSubvolumeReadonlyProperty(v.MountPath(), subVol.Path, true)
+ 		if err != nil {
+ 			return err
+ 		}

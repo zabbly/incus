@@ -1,0 +1,365 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:38:53 -0500
+Subject: [PATCH] incusd/storage: Only refresh dependent volumes owned by the
+ instance
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Also never delete a refreshed volume on failure.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit f61953b4ec1c57bcfe2886c2edb81d4d33fae91e)
+---
+ cmd/incusd/instances_post.go                  | 76 +++++++++++++++++-
+ cmd/incusd/migrate.go                         |  5 ++
+ cmd/incusd/migrate_instance.go                |  4 +
+ .../server/instance/drivers/driver_lxc.go     |  2 +
+ .../server/instance/drivers/driver_qemu.go    |  2 +
+ .../server/instance/instance_interface.go     |  2 +
+ .../server/migration/migration_volumes.go     |  2 +
+ internal/server/storage/backend.go            | 77 ++++++++++++++++++-
+ 8 files changed, 166 insertions(+), 4 deletions(-)
+
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index f015de89c7..1299e832c7 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -35,6 +35,7 @@ import (
+ 	"github.com/lxc/incus/v7/internal/server/scriptlet"
+ 	"github.com/lxc/incus/v7/internal/server/state"
+ 	storagePools "github.com/lxc/incus/v7/internal/server/storage"
++	storageDrivers "github.com/lxc/incus/v7/internal/server/storage/drivers"
+ 	internalUtil "github.com/lxc/incus/v7/internal/util"
+ 	"github.com/lxc/incus/v7/internal/version"
+ 	"github.com/lxc/incus/v7/shared/api"
+@@ -226,6 +227,46 @@ func migrationClusterMoveSource(r *http.Request, req *api.InstancesPost) string
+ 	return req.Source.Source
+ }
+ 
++// refreshRepointedVolume returns the pool and volume a refresh request moves a dependent disk to, if any.
++func refreshRepointedVolume(device map[string]string, reqDevice map[string]string) (string, string, bool) {
++	newDevice := maps.Clone(device)
++	maps.Copy(newDevice, reqDevice)
++
++	// The device no longer refers to a volume.
++	if newDevice["pool"] == "" || newDevice["source"] == "" {
++		return "", "", false
++	}
++
++	volName, _ := internalInstance.SplitVolumeSource(device["source"])
++	newVolName, _ := internalInstance.SplitVolumeSource(newDevice["source"])
++
++	return newDevice["pool"], newVolName, newDevice["pool"] != device["pool"] || newVolName != volName
++}
++
++// checkRefreshVolumeMissing checks that the custom volume a refresh is to create doesn't exist yet.
++func checkRefreshVolumeMissing(s *state.State, projectName string, poolName string, volName string) error {
++	volProjectName, err := project.StorageVolumeProject(s.DB.Cluster, projectName, db.StoragePoolVolumeTypeCustom)
++	if err != nil {
++		return err
++	}
++
++	pool, err := storagePools.LoadByName(s, poolName)
++	if err != nil {
++		return fmt.Errorf("Failed loading storage pool %q: %w", poolName, err)
++	}
++
++	_, err = storagePools.VolumeDBGet(pool, volProjectName, volName, storageDrivers.VolumeTypeCustom)
++	if err == nil {
++		return api.StatusErrorf(http.StatusConflict, "Refresh can't move a dependent disk to existing volume %q on pool %q", volName, poolName)
++	}
++
++	if !response.IsNotFoundError(err) {
++		return err
++	}
++
++	return nil
++}
++
+ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, projectName string, profiles []api.Profile, req *api.InstancesPost) response.Response {
+ 	if s.ServerClustered && r != nil && r.Context().Value(request.CtxProtocol) != "cluster" && s.DB.Cluster.LocalNodeIsEvacuated() {
+ 		return response.Forbidden(errors.New("Cluster member is evacuated"))
+@@ -373,6 +414,11 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 		}
+ 	}
+ 
++	// A refresh may only point a dependent disk at a volume it creates, cluster moves keep their volumes.
++	checkRepointed := req.Source.Refresh && clusterMoveSourceName == ""
++	repointedDisks := []string{}
++	createdDisks := []string{}
++
+ 	// Override existing devices with values provided in the request.
+ 	devs := inst.LocalDevices().CloneNative()
+ 	if req.Devices != nil {
+@@ -382,12 +428,28 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 				return nil
+ 			}
+ 
+-			maps.Copy(devs[dev.Name], reqDevice)
++			// Skip devices that aren't local to the instance.
++			localDevice, ok := devs[dev.Name]
++			if !ok {
++				return nil
++			}
++
++			poolName, volName, repointed := refreshRepointedVolume(localDevice, reqDevice)
++			if checkRepointed && repointed {
++				err := checkRefreshVolumeMissing(s, projectName, poolName, volName)
++				if err != nil {
++					return fmt.Errorf("Invalid device %q: %w", dev.Name, err)
++				}
++
++				repointedDisks = append(repointedDisks, dev.Name)
++			}
++
++			maps.Copy(localDevice, reqDevice)
+ 
+ 			return nil
+ 		})
+ 		if err != nil {
+-			return response.InternalError(err)
++			return response.SmartError(err)
+ 		}
+ 	}
+ 
+@@ -410,6 +472,9 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 		Refresh:               req.Source.Refresh,
+ 		RefreshExcludeOlder:   req.Source.RefreshExcludeOlder,
+ 		StoragePool:           storagePool,
++		DependentVolumeCreated: func(deviceName string) {
++			createdDisks = append(createdDisks, deviceName)
++		},
+ 	}
+ 
+ 	// Check if the pool is changing at all.
+@@ -444,6 +509,13 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 
+ 		instOp.Done(nil) // Complete operation that was created earlier, to release lock.
+ 
++		// The source picks what it sends, don't record a new volume this migration didn't create.
++		for _, devName := range repointedDisks {
++			if !slices.Contains(createdDisks, devName) {
++				return fmt.Errorf("Dependent volume of device %q wasn't created by the refresh", devName)
++			}
++		}
++
+ 		if migrationArgs.StoragePool != "" || req.Devices != nil {
+ 			// Update root device for the instance if needed.
+ 			updateNeeded := false
+diff --git a/cmd/incusd/migrate.go b/cmd/incusd/migrate.go
+index 0dff48be24..06dcc4e8d5 100644
+--- a/cmd/incusd/migrate.go
++++ b/cmd/incusd/migrate.go
+@@ -219,6 +219,8 @@ type migrationSink struct {
+ 	clusterMoveSourceName string
+ 	refresh               bool
+ 	refreshExcludeOlder   bool
++
++	dependentVolumeCreated func(deviceName string)
+ }
+ 
+ // MigrationSinkArgs arguments to configure migration sink.
+@@ -239,6 +241,9 @@ type migrationSinkArgs struct {
+ 	ClusterMoveSourceName string
+ 	Snapshots             []*migration.Snapshot
+ 
++	// Called with the device name of each dependent volume the migration creates.
++	DependentVolumeCreated func(deviceName string)
++
+ 	// Storage specific fields
+ 	StoragePool string
+ 	VolumeOnly  bool
+diff --git a/cmd/incusd/migrate_instance.go b/cmd/incusd/migrate_instance.go
+index b2cdb1c03f..a07449275d 100644
+--- a/cmd/incusd/migrate_instance.go
++++ b/cmd/incusd/migrate_instance.go
+@@ -177,6 +177,8 @@ func newMigrationSink(args *migrationSinkArgs) (*migrationSink, error) {
+ 		push:                  args.Push,
+ 		refresh:               args.Refresh,
+ 		refreshExcludeOlder:   args.RefreshExcludeOlder,
++
++		dependentVolumeCreated: args.DependentVolumeCreated,
+ 	}
+ 
+ 	secretNames := []string{api.SecretNameControl, api.SecretNameFilesystem}
+@@ -287,6 +289,8 @@ func (c *migrationSink) do(instOp *operationlock.InstanceOperation) error {
+ 		InstanceOperation:   instOp,
+ 		Refresh:             c.refresh,
+ 		RefreshExcludeOlder: c.refreshExcludeOlder,
++
++		DependentVolumeCreated: c.dependentVolumeCreated,
+ 	})
+ 	if err != nil {
+ 		l.Error("Failed migration on target", logger.Ctx{"err": err})
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 3b7d2d5a5b..650f8b3259 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -7239,6 +7239,8 @@ func (d *lxc) MigrateReceive(args instance.MigrateReceiveArgs) error {
+ 			ClusterMoveSourceName: args.ClusterMoveSourceName,
+ 			StoragePool:           args.StoragePool,
+ 			DependentVolumes:      dependentVolumes,
++
++			DependentVolumeCreated: args.DependentVolumeCreated,
+ 		}
+ 
+ 		// At this point we have already figured out the parent container's root
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index d41c6852f9..e5bbf9eda5 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -10314,6 +10314,8 @@ func (d *qemu) MigrateReceive(args instance.MigrateReceiveArgs) error {
+ 			ClusterMoveSourceName: args.ClusterMoveSourceName,
+ 			StoragePool:           args.StoragePool,
+ 			DependentVolumes:      dependentVolumes,
++
++			DependentVolumeCreated: args.DependentVolumeCreated,
+ 		}
+ 
+ 		// At this point we have already figured out the parent instances's root
+diff --git a/internal/server/instance/instance_interface.go b/internal/server/instance/instance_interface.go
+index ab2eb6f6b6..b7c1e457f4 100644
+--- a/internal/server/instance/instance_interface.go
++++ b/internal/server/instance/instance_interface.go
+@@ -283,4 +283,6 @@ type MigrateReceiveArgs struct {
+ 	InstanceOperation   *operationlock.InstanceOperation
+ 	Refresh             bool
+ 	RefreshExcludeOlder bool
++
++	DependentVolumeCreated func(deviceName string) // Called for each dependent volume created.
+ }
+diff --git a/internal/server/migration/migration_volumes.go b/internal/server/migration/migration_volumes.go
+index 95efaa1cf0..8b25a30c08 100644
+--- a/internal/server/migration/migration_volumes.go
++++ b/internal/server/migration/migration_volumes.go
+@@ -97,6 +97,8 @@ type VolumeTargetArgs struct {
+ 	ClusterMoveSourceName string
+ 	StoragePool           string
+ 	DependentVolumes      []DependentVolumeArgs
++
++	DependentVolumeCreated func(deviceName string) // Called for each dependent volume created.
+ }
+ 
+ // TypesToHeader converts one or more Types to a MigrationHeader. It uses the first type argument
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index 6413aa4e66..ccad627abd 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -10544,6 +10544,7 @@ func (b *backend) createDependentVolumesFromMigration(inst instance.Instance, co
+ 	defer reverter.Fail()
+ 
+ 	createdVolumes := []localMigration.DependentVolumeArgs{}
++	refreshedVolumes := []localMigration.DependentVolumeArgs{}
+ 	cleanup := func() {
+ 		for _, vol := range createdVolumes {
+ 			diskPool, err := LoadByName(b.state, vol.Pool)
+@@ -10553,10 +10554,41 @@ func (b *backend) createDependentVolumesFromMigration(inst instance.Instance, co
+ 
+ 			_ = diskPool.DeleteCustomVolume(storageProjectName, vol.Name, nil)
+ 		}
++
++		// Refreshed volumes existed before the migration, only remove the snapshots they just received.
++		for _, vol := range refreshedVolumes {
++			diskPool, err := LoadByName(b.state, vol.Pool)
++			if err != nil {
++				continue
++			}
++
++			for _, snap := range vol.Snapshots {
++				_ = diskPool.DeleteCustomVolumeSnapshot(storageProjectName, drivers.GetSnapshotVolumeName(vol.Name, snap.GetName()), nil)
++			}
++		}
+ 	}
+ 
+ 	reverter.Add(func() { cleanup() })
+ 
++	// The source and the request pick the volume names, so only trust the devices recorded in the database.
++	ownVolumes := []string{}
++	if args.Refresh {
++		dbInst, err := instance.LoadByProjectAndName(b.state, inst.Project().Name, inst.Name())
++		if err != nil {
++			return nil, err
++		}
++
++		err = dbInst.ForEachDependentDiskType(func(dev deviceConfig.DeviceNamed) error {
++			volName, _ := internalInstance.SplitVolumeSource(dev.Config["source"])
++			ownVolumes = append(ownVolumes, fmt.Sprintf("%s/%s", dev.Config["pool"], volName))
++
++			return nil
++		})
++		if err != nil {
++			return nil, err
++		}
++	}
++
+ 	for idx, dependentVol := range args.DependentVolumes {
+ 		diskPool, err := LoadByName(b.state, dependentVol.Pool)
+ 		if err != nil {
+@@ -10576,6 +10608,37 @@ func (b *backend) createDependentVolumesFromMigration(inst instance.Instance, co
+ 			return nil, fmt.Errorf("Storage pool %q not allowed for project %q", dependentVol.Pool, inst.Project().Name)
+ 		}
+ 
++		// Only refresh an existing volume if it's a dependent volume of this instance alone.
++		refresh := false
++		if args.Refresh {
++			dbVol, err := VolumeDBGet(diskPool, storageProjectName, dependentVol.Name, drivers.VolumeTypeCustom)
++			if err != nil && !response.IsNotFoundError(err) {
++				return nil, err
++			}
++
++			if err == nil {
++				errNotOwned := fmt.Errorf("Volume %q on pool %q already exists and isn't a dependent volume of the instance", dependentVol.Name, dependentVol.Pool)
++
++				if !slices.Contains(ownVolumes, fmt.Sprintf("%s/%s", dependentVol.Pool, dependentVol.Name)) {
++					return nil, errNotOwned
++				}
++
++				err = VolumeUsedByInstanceDevices(b.state, dependentVol.Pool, storageProjectName, &dbVol.StorageVolume, true, func(dbInst db.InstanceArgs, _ api.Project, _ []string) error {
++					parentName, _, _ := api.GetParentAndSnapshotName(dbInst.Name)
++					if dbInst.Project != inst.Project().Name || parentName != inst.Name() {
++						return errNotOwned
++					}
++
++					return nil
++				})
++				if err != nil {
++					return nil, err
++				}
++
++				refresh = true
++			}
++		}
++
+ 		// The offer and index headers both come from the source, don't assume they match.
+ 		if info == nil || info.Config == nil || len(info.Config.DependentVolumes) <= idx || info.Config.DependentVolumes[idx] == nil || info.Config.DependentVolumes[idx].Volume == nil {
+ 			return nil, errors.New("Bad dependent volume definition found in index header")
+@@ -10607,7 +10670,7 @@ func (b *backend) createDependentVolumesFromMigration(inst instance.Instance, co
+ 			TrackProgress:      true,
+ 			ContentType:        dependentVol.ContentType,
+ 			VolumeOnly:         args.VolumeOnly,
+-			Refresh:            args.Refresh,
++			Refresh:            refresh,
+ 			Config:             info.Config.DependentVolumes[idx].Volume.Config,
+ 			Snapshots:          snapshots,
+ 			VolumeSize:         dependentVol.VolumeSize,
+@@ -10618,7 +10681,17 @@ func (b *backend) createDependentVolumesFromMigration(inst instance.Instance, co
+ 			return nil, err
+ 		}
+ 
+-		createdVolumes = append(createdVolumes, dependentVol)
++		// A refreshed volume must never be deleted on failure.
++		if refresh {
++			dependentVol.Snapshots = snapshots
++			refreshedVolumes = append(refreshedVolumes, dependentVol)
++		} else {
++			createdVolumes = append(createdVolumes, dependentVol)
++
++			if args.DependentVolumeCreated != nil {
++				args.DependentVolumeCreated(dependentVol.DeviceName)
++			}
++		}
+ 	}
+ 
+ 	reverter.Success()

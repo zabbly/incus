@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:41:56 -0500
+Subject: [PATCH] incusd: Check restricted volatile keys against the recorded
+ instance config
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b2e80e60a73675ad0a133c3b30a86ee0a643c73b)
+---
+ cmd/incusd/instance_patch.go                | 39 +++++++++++----------
+ cmd/incusd/instance_post.go                 |  2 +-
+ cmd/incusd/instance_put.go                  | 17 ++++-----
+ internal/server/project/permissions.go      | 14 +++++---
+ internal/server/project/permissions_test.go | 37 +++++++++++++++++++
+ 5 files changed, 76 insertions(+), 33 deletions(-)
+
+diff --git a/cmd/incusd/instance_patch.go b/cmd/incusd/instance_patch.go
+index 22d6fe44ba..c860e1a036 100644
+--- a/cmd/incusd/instance_patch.go
++++ b/cmd/incusd/instance_patch.go
+@@ -92,24 +92,7 @@ func instancePatch(d *Daemon, r *http.Request) response.Response {
+ 		return resp
+ 	}
+ 
+-	unlock, err := instanceOperationLock(s.ShutdownCtx, projectName, name)
+-	if err != nil {
+-		return response.SmartError(err)
+-	}
+-
+-	defer unlock()
+-
+-	c, err := instance.LoadByProjectAndName(s, projectName, name)
+-	if err != nil {
+-		return response.SmartError(err)
+-	}
+-
+-	// Validate the ETag
+-	err = localUtil.EtagCheck(r, c.ETag())
+-	if err != nil {
+-		return response.PreconditionFailed(err)
+-	}
+-
++	// Parse the request before locking and loading the instance, so it can't be applied to an outdated copy.
+ 	body, err := io.ReadAll(r.Body)
+ 	if err != nil {
+ 		return response.InternalError(err)
+@@ -134,6 +117,24 @@ func instancePatch(d *Daemon, r *http.Request) response.Response {
+ 		return response.BadRequest(errors.New("Can't call PATCH in restore mode"))
+ 	}
+ 
++	unlock, err := instanceOperationLock(s.ShutdownCtx, projectName, name)
++	if err != nil {
++		return response.SmartError(err)
++	}
++
++	defer unlock()
++
++	c, err := instance.LoadByProjectAndName(s, projectName, name)
++	if err != nil {
++		return response.SmartError(err)
++	}
++
++	// Validate the ETag
++	err = localUtil.EtagCheck(r, c.ETag())
++	if err != nil {
++		return response.PreconditionFailed(err)
++	}
++
+ 	// Check if architecture was passed
+ 	var architecture int
+ 	_, err = reqRaw.GetString("architecture")
+@@ -224,7 +225,7 @@ func instancePatch(d *Daemon, r *http.Request) response.Response {
+ 			apiProfiles = append(apiProfiles, *apiProfile)
+ 		}
+ 
+-		return projecthelpers.AllowInstanceUpdate(tx, projectName, name, req, c.LocalConfig())
++		return projecthelpers.AllowInstanceUpdate(tx, projectName, name, req)
+ 	})
+ 	if err != nil {
+ 		return response.SmartError(err)
+diff --git a/cmd/incusd/instance_post.go b/cmd/incusd/instance_post.go
+index ff45a67295..af3be6f0fa 100644
+--- a/cmd/incusd/instance_post.go
++++ b/cmd/incusd/instance_post.go
+@@ -737,7 +737,7 @@ func migrateInstance(ctx context.Context, s *state.State, inst instance.Instance
+ 	// Enforce project restrictions against the overridden config, including the
+ 	// pool override, as the target member doesn't check cluster notifications.
+ 	err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+-		return project.AllowInstanceUpdate(tx, inst.Project().Name, inst.Name(), targetInstInfo.Writable(), inst.LocalConfig())
++		return project.AllowInstanceUpdate(tx, inst.Project().Name, inst.Name(), targetInstInfo.Writable())
+ 	})
+ 	if err != nil {
+ 		return err
+diff --git a/cmd/incusd/instance_put.go b/cmd/incusd/instance_put.go
+index fe57b8a2c0..6aae94ed43 100644
+--- a/cmd/incusd/instance_put.go
++++ b/cmd/incusd/instance_put.go
+@@ -97,6 +97,13 @@ func instancePut(d *Daemon, r *http.Request) response.Response {
+ 		return resp
+ 	}
+ 
++	// Parse the request before locking and loading the instance, so it can't be applied to an outdated copy.
++	configRaw := api.InstancePut{}
++	err = json.NewDecoder(r.Body).Decode(&configRaw)
++	if err != nil {
++		return response.BadRequest(err)
++	}
++
+ 	reverter := revert.New()
+ 	defer reverter.Fail()
+ 
+@@ -120,12 +127,6 @@ func instancePut(d *Daemon, r *http.Request) response.Response {
+ 		return response.PreconditionFailed(err)
+ 	}
+ 
+-	configRaw := api.InstancePut{}
+-	err = json.NewDecoder(r.Body).Decode(&configRaw)
+-	if err != nil {
+-		return response.BadRequest(err)
+-	}
+-
+ 	architecture, err := osarch.ArchitectureID(configRaw.Architecture)
+ 	if err != nil {
+ 		architecture = 0
+@@ -171,7 +172,7 @@ func instancePut(d *Daemon, r *http.Request) response.Response {
+ 				apiProfiles = append(apiProfiles, *apiProfile)
+ 			}
+ 
+-			return projecthelpers.AllowInstanceUpdate(tx, projectName, name, configRaw, inst.LocalConfig())
++			return projecthelpers.AllowInstanceUpdate(tx, projectName, name, configRaw)
+ 		})
+ 		if err != nil {
+ 			return response.SmartError(err)
+@@ -270,7 +271,7 @@ func instanceSnapRestore(s *state.State, projectName string, name string, snap s
+ 			Config:   source.LocalConfig(),
+ 			Devices:  source.LocalDevices().CloneNative(),
+ 			Profiles: profiles,
+-		}, inst.LocalConfig())
++		})
+ 	})
+ 	if err != nil {
+ 		return err
+diff --git a/internal/server/project/permissions.go b/internal/server/project/permissions.go
+index 09ffe06464..997cedfdd2 100644
+--- a/internal/server/project/permissions.go
++++ b/internal/server/project/permissions.go
+@@ -1306,17 +1306,18 @@ func isVMLowLevelOptionForbidden(key string) bool {
+ 
+ // AllowInstanceUpdate returns an error if any project-specific limit or
+ // restriction is violated when updating an existing instance.
+-func AllowInstanceUpdate(tx *db.ClusterTx, projectName, instanceName string, req api.InstancePut, currentConfig map[string]string) error {
+-	return allowInstanceUpdate(tx, projectName, instanceName, req, currentConfig, false)
++func AllowInstanceUpdate(tx *db.ClusterTx, projectName, instanceName string, req api.InstancePut) error {
++	return allowInstanceUpdate(tx, projectName, instanceName, req, false)
+ }
+ 
+ // AllowSnapshotRestore checks project limits and restrictions for a snapshot restore, replacing unsafe volatile.* keys in req.Config.
+-func AllowSnapshotRestore(tx *db.ClusterTx, projectName, instanceName string, req api.InstancePut, currentConfig map[string]string) error {
+-	return allowInstanceUpdate(tx, projectName, instanceName, req, currentConfig, true)
++func AllowSnapshotRestore(tx *db.ClusterTx, projectName, instanceName string, req api.InstancePut) error {
++	return allowInstanceUpdate(tx, projectName, instanceName, req, true)
+ }
+ 
+-func allowInstanceUpdate(tx *db.ClusterTx, projectName, instanceName string, req api.InstancePut, currentConfig map[string]string, restore bool) error {
++func allowInstanceUpdate(tx *db.ClusterTx, projectName, instanceName string, req api.InstancePut, restore bool) error {
+ 	var updatedInstance *api.Instance
++	var currentConfig map[string]string
+ 	info, err := fetchProject(tx, projectName, true)
+ 	if err != nil {
+ 		return err
+@@ -1332,6 +1333,9 @@ func allowInstanceUpdate(tx *db.ClusterTx, projectName, instanceName string, req
+ 			continue
+ 		}
+ 
++		// Keep the recorded config to compare the volatile.* keys against.
++		currentConfig = inst.Config
++
+ 		info.Instances[i].Profiles = req.Profiles
+ 		info.Instances[i].Config = req.Config
+ 		info.Instances[i].Devices = req.Devices
+diff --git a/internal/server/project/permissions_test.go b/internal/server/project/permissions_test.go
+index 3c1ee44b51..32be7c9d85 100644
+--- a/internal/server/project/permissions_test.go
++++ b/internal/server/project/permissions_test.go
+@@ -383,3 +383,40 @@ func TestCheckClusterTargetRestriction_RestrictedFalse(t *testing.T) {
+ 	err = project.CheckClusterTargetRestriction(authorizer, req, p, "n1")
+ 	assert.NoError(t, err)
+ }
++
++// In a restricted project, unsafe volatile.* keys must match the recorded config of the instance.
++func TestAllowInstanceUpdate_RestrictedVolatile(t *testing.T) {
++	tx, cleanup := db.NewTestClusterTx(t)
++	defer cleanup()
++
++	ctx := context.Background()
++	id, err := cluster.CreateProject(ctx, tx.Tx(), cluster.Project{Name: "p1"})
++	require.NoError(t, err)
++
++	err = cluster.CreateProjectConfig(ctx, tx.Tx(), id, map[string]string{"restricted": "true"})
++	require.NoError(t, err)
++
++	id, err = cluster.CreateInstance(ctx, tx.Tx(), cluster.Instance{
++		Project:      "p1",
++		Name:         "c1",
++		Type:         instancetype.Container,
++		Architecture: 1,
++		Node:         "none",
++	})
++	require.NoError(t, err)
++
++	err = cluster.CreateInstanceConfig(ctx, tx.Tx(), id, map[string]string{"volatile.idmap.base": "1131072"})
++	require.NoError(t, err)
++
++	req := api.InstancePut{Config: map[string]string{"volatile.idmap.base": "1131072"}}
++	err = project.AllowInstanceUpdate(tx, "p1", "c1", req)
++	assert.NoError(t, err)
++
++	req.Config["volatile.idmap.base"] = "1065536"
++	err = project.AllowInstanceUpdate(tx, "p1", "c1", req)
++	assert.EqualError(t, err, `Changing "volatile.idmap.base" on container "c1" in project "p1" is forbidden`)
++
++	req.Config = map[string]string{"volatile.idmap.next": "[]"}
++	err = project.AllowInstanceUpdate(tx, "p1", "c1", req)
++	assert.EqualError(t, err, `Setting "volatile.idmap.next" on container "c1" in project "p1" is forbidden`)
++}

@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:48:40 -0500
+Subject: [PATCH] incusd/storage/s3: Release the object write lock before
+ responding
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 48eb1901270e41df39695744614c6cb02186c4c6)
+---
+ internal/server/storage/s3/local/multipart.go | 25 ++-------
+ internal/server/storage/s3/local/object.go    | 52 +++++++++++--------
+ 2 files changed, 33 insertions(+), 44 deletions(-)
+
+diff --git a/internal/server/storage/s3/local/multipart.go b/internal/server/storage/s3/local/multipart.go
+index 9a4d0430f7..c1b7e255e4 100644
+--- a/internal/server/storage/s3/local/multipart.go
++++ b/internal/server/storage/s3/local/multipart.go
+@@ -269,24 +269,6 @@ func (s *Server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
+ 		return
+ 	}
+ 
+-	// Re-evaluate the preconditions and publish the object atomically.
+-	objectWriteMu.Lock()
+-	defer objectWriteMu.Unlock()
+-
+-	s3Err = checkWritePreconditions(r, dataPath)
+-	if s3Err != nil {
+-		_ = os.Remove(tmp)
+-		s3Err.Response(w)
+-		return
+-	}
+-
+-	err = os.Rename(tmp, dataPath)
+-	if err != nil {
+-		_ = os.Remove(tmp)
+-		(&s3.Error{Code: s3.ErrorCodeInternalError, Message: err.Error()}).Response(w)
+-		return
+-	}
+-
+ 	etag := hex.EncodeToString(combined.Sum(nil))
+ 	meta := &objectMeta{
+ 		ContentType: info.ContentType,
+@@ -296,10 +278,9 @@ func (s *Server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
+ 		UserMeta:    info.UserMeta,
+ 	}
+ 
+-	err = writeMeta(metaPathFor(dataPath), meta)
+-	if err != nil {
+-		_ = os.Remove(dataPath)
+-		(&s3.Error{Code: s3.ErrorCodeInternalError, Message: err.Error()}).Response(w)
++	s3Err = publishObject(r, tmp, dataPath, meta)
++	if s3Err != nil {
++		s3Err.Response(w)
+ 		return
+ 	}
+ 
+diff --git a/internal/server/storage/s3/local/object.go b/internal/server/storage/s3/local/object.go
+index d259ea47b9..5a6f4437aa 100644
+--- a/internal/server/storage/s3/local/object.go
++++ b/internal/server/storage/s3/local/object.go
+@@ -58,6 +58,33 @@ func checkWritePreconditions(r *http.Request, dataPath string) *s3.Error {
+ 	return nil
+ }
+ 
++// publishObject re-checks the write preconditions and moves the object into place.
++// It never writes to the client as objectWriteMu is shared by all buckets.
++func publishObject(r *http.Request, tmp string, dataPath string, meta *objectMeta) *s3.Error {
++	objectWriteMu.Lock()
++	defer objectWriteMu.Unlock()
++
++	s3Err := checkWritePreconditions(r, dataPath)
++	if s3Err != nil {
++		_ = os.Remove(tmp)
++		return s3Err
++	}
++
++	err := os.Rename(tmp, dataPath)
++	if err != nil {
++		_ = os.Remove(tmp)
++		return &s3.Error{Code: s3.ErrorCodeInternalError, Message: err.Error()}
++	}
++
++	err = writeMeta(metaPathFor(dataPath), meta)
++	if err != nil {
++		_ = os.Remove(dataPath)
++		return &s3.Error{Code: s3.ErrorCodeInternalError, Message: err.Error()}
++	}
++
++	return nil
++}
++
+ func (s *Server) objectPath(key string) (string, error) {
+ 	if key == "" || strings.HasPrefix(key, "/") {
+ 		return "", errors.New("Invalid object key")
+@@ -195,24 +222,6 @@ func (s *Server) putObject(w http.ResponseWriter, r *http.Request, key string) {
+ 		return
+ 	}
+ 
+-	// Re-evaluate the preconditions and publish the object atomically.
+-	objectWriteMu.Lock()
+-	defer objectWriteMu.Unlock()
+-
+-	s3Err = checkWritePreconditions(r, dataPath)
+-	if s3Err != nil {
+-		_ = os.Remove(tmp)
+-		s3Err.Response(w)
+-		return
+-	}
+-
+-	err = os.Rename(tmp, dataPath)
+-	if err != nil {
+-		_ = os.Remove(tmp)
+-		(&s3.Error{Code: s3.ErrorCodeInternalError, Message: err.Error()}).Response(w)
+-		return
+-	}
+-
+ 	etag := hex.EncodeToString(hasher.Sum(nil))
+ 
+ 	meta := &objectMeta{
+@@ -223,10 +232,9 @@ func (s *Server) putObject(w http.ResponseWriter, r *http.Request, key string) {
+ 		UserMeta:    extractUserMeta(r.Header),
+ 	}
+ 
+-	err = writeMeta(metaPathFor(dataPath), meta)
+-	if err != nil {
+-		_ = os.Remove(dataPath)
+-		(&s3.Error{Code: s3.ErrorCodeInternalError, Message: err.Error()}).Response(w)
++	s3Err = publishObject(r, tmp, dataPath, meta)
++	if s3Err != nil {
++		s3Err.Response(w)
+ 		return
+ 	}
+ 

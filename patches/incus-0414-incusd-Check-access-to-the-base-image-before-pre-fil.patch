@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:43:35 -0500
+Subject: [PATCH] incusd: Check access to the base image before pre-filling a
+ migrated instance
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b80d89675abce30cf29bcd71dd4984603eb66099)
+---
+ cmd/incusd/instances_post.go                  | 52 +++++++++++++++++++
+ cmd/incusd/migrate.go                         |  2 +
+ cmd/incusd/migrate_instance.go                |  2 +
+ .../server/instance/drivers/driver_lxc.go     |  1 +
+ .../server/instance/drivers/driver_qemu.go    |  1 +
+ .../server/instance/instance_interface.go     |  1 +
+ .../server/migration/migration_volumes.go     |  1 +
+ internal/server/storage/backend.go            |  3 +-
+ 8 files changed, 62 insertions(+), 1 deletion(-)
+
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index ead06fcbae..58b4ce56c9 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -283,6 +283,48 @@ func checkRefreshVolumeMissing(s *state.State, projectName string, poolName stri
+ 	return nil
+ }
+ 
++// migrationBaseImageAllowed returns whether the requestor may view the base image of a migrated instance.
++func migrationBaseImageAllowed(ctx context.Context, s *state.State, r *http.Request, inst instance.Instance) (bool, error) {
++	fingerprint := inst.ExpandedConfig()["volatile.base_image"]
++	if fingerprint == "" {
++		return false, nil
++	}
++
++	projectName := inst.Project().Name
++
++	var img *api.Image
++
++	err := s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
++		var err error
++
++		_, img, err = tx.GetImage(ctx, fingerprint, dbCluster.ImageFilter{Project: &projectName})
++
++		return err
++	})
++	if err != nil {
++		if response.IsNotFoundError(err) {
++			return false, nil
++		}
++
++		return false, err
++	}
++
++	if img.Public {
++		return true, nil
++	}
++
++	err = s.Authorizer.CheckPermission(ctx, r, auth.ObjectImage(projectName, img.Fingerprint), auth.EntitlementCanView)
++	if err != nil {
++		if auth.IsDenied(err) {
++			return false, nil
++		}
++
++		return false, err
++	}
++
++	return true, nil
++}
++
+ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, projectName string, profiles []api.Profile, req *api.InstancesPost) response.Response {
+ 	if s.ServerClustered && r != nil && r.Context().Value(request.CtxProtocol) != "cluster" && s.DB.Cluster.LocalNodeIsEvacuated() {
+ 		return response.Forbidden(errors.New("Cluster member is evacuated"))
+@@ -488,6 +530,15 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 		allowDependentVolumes = err == nil
+ 	}
+ 
++	// The base image is unpacked ahead of an rsync transfer, so record whether the requestor may view it.
++	allowBaseImage := true
++	if r != nil {
++		allowBaseImage, err = migrationBaseImageAllowed(ctx, s, r, inst)
++		if err != nil {
++			return response.SmartError(err)
++		}
++	}
++
+ 	migrationArgs := migrationSinkArgs{
+ 		URL:                   req.Source.Operation,
+ 		Dialer:                dialer,
+@@ -500,6 +551,7 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 		Refresh:               req.Source.Refresh,
+ 		RefreshExcludeOlder:   req.Source.RefreshExcludeOlder,
+ 		AllowDependentVolumes: allowDependentVolumes,
++		AllowBaseImage:        allowBaseImage,
+ 		StoragePool:           storagePool,
+ 		DependentVolumeCreated: func(deviceName string) {
+ 			createdDisks = append(createdDisks, deviceName)
+diff --git a/cmd/incusd/migrate.go b/cmd/incusd/migrate.go
+index 86d48c2380..8b54942762 100644
+--- a/cmd/incusd/migrate.go
++++ b/cmd/incusd/migrate.go
+@@ -222,6 +222,7 @@ type migrationSink struct {
+ 	refresh               bool
+ 	refreshExcludeOlder   bool
+ 	allowDependentVolumes bool
++	allowBaseImage        bool
+ 
+ 	dependentVolumeCreated func(deviceName string)
+ }
+@@ -242,6 +243,7 @@ type migrationSinkArgs struct {
+ 	Refresh               bool
+ 	RefreshExcludeOlder   bool
+ 	AllowDependentVolumes bool
++	AllowBaseImage        bool
+ 	ClusterMoveSourceName string
+ 	Snapshots             []*migration.Snapshot
+ 
+diff --git a/cmd/incusd/migrate_instance.go b/cmd/incusd/migrate_instance.go
+index 41ee907e76..a90b336b37 100644
+--- a/cmd/incusd/migrate_instance.go
++++ b/cmd/incusd/migrate_instance.go
+@@ -179,6 +179,7 @@ func newMigrationSink(args *migrationSinkArgs) (*migrationSink, error) {
+ 		refresh:               args.Refresh,
+ 		refreshExcludeOlder:   args.RefreshExcludeOlder,
+ 		allowDependentVolumes: args.AllowDependentVolumes,
++		allowBaseImage:        args.AllowBaseImage,
+ 
+ 		dependentVolumeCreated: args.DependentVolumeCreated,
+ 	}
+@@ -292,6 +293,7 @@ func (c *migrationSink) do(instOp *operationlock.InstanceOperation) error {
+ 		Refresh:               c.refresh,
+ 		RefreshExcludeOlder:   c.refreshExcludeOlder,
+ 		AllowDependentVolumes: c.allowDependentVolumes,
++		AllowBaseImage:        c.allowBaseImage,
+ 
+ 		DependentVolumeCreated: c.dependentVolumeCreated,
+ 	})
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 71ab9dd523..7ca2579de9 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -7374,6 +7374,7 @@ func (d *lxc) MigrateReceive(args instance.MigrateReceiveArgs) error {
+ 			StoragePool:           args.StoragePool,
+ 			DependentVolumes:      dependentVolumes,
+ 			AllowDependentVolumes: args.AllowDependentVolumes,
++			AllowBaseImage:        args.AllowBaseImage,
+ 
+ 			DependentVolumeCreated: args.DependentVolumeCreated,
+ 		}
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 1eabc21078..381146dbf5 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -10457,6 +10457,7 @@ func (d *qemu) MigrateReceive(args instance.MigrateReceiveArgs) error {
+ 			StoragePool:           args.StoragePool,
+ 			DependentVolumes:      dependentVolumes,
+ 			AllowDependentVolumes: args.AllowDependentVolumes,
++			AllowBaseImage:        args.AllowBaseImage,
+ 
+ 			DependentVolumeCreated: args.DependentVolumeCreated,
+ 		}
+diff --git a/internal/server/instance/instance_interface.go b/internal/server/instance/instance_interface.go
+index 77526efee0..200ebee35e 100644
+--- a/internal/server/instance/instance_interface.go
++++ b/internal/server/instance/instance_interface.go
+@@ -287,6 +287,7 @@ type MigrateReceiveArgs struct {
+ 	Refresh               bool
+ 	RefreshExcludeOlder   bool
+ 	AllowDependentVolumes bool // Whether the dependent volumes sent by the source may be created.
++	AllowBaseImage        bool // Whether the root volume may be pre-filled from the base image.
+ 
+ 	DependentVolumeCreated func(deviceName string) // Called for each dependent volume created.
+ }
+diff --git a/internal/server/migration/migration_volumes.go b/internal/server/migration/migration_volumes.go
+index 9cfa468762..ca5f772f76 100644
+--- a/internal/server/migration/migration_volumes.go
++++ b/internal/server/migration/migration_volumes.go
+@@ -98,6 +98,7 @@ type VolumeTargetArgs struct {
+ 	StoragePool           string
+ 	DependentVolumes      []DependentVolumeArgs
+ 	AllowDependentVolumes bool // Whether the dependent volumes of an instance may be created.
++	AllowBaseImage        bool // Whether an instance volume may be pre-filled from its base image.
+ 
+ 	DependentVolumeCreated func(deviceName string) // Called for each dependent volume created.
+ }
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index daea5d93d1..a92fd235b8 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -1450,6 +1450,7 @@ func (b *backend) CreateInstanceFromCopy(inst instance.Instance, src instance.In
+ 				StoragePool:           srcPool.Name(),
+ 				DependentVolumes:      dstDependentVolumes,
+ 				AllowDependentVolumes: true, // Access was checked by the API handler.
++				AllowBaseImage:        true, // The sender is the local source pool.
+ 			}, op)
+ 		})
+ 
+@@ -2580,7 +2581,7 @@ func (b *backend) CreateInstanceFromMigration(inst instance.Instance, conn io.Re
+ 		// already on the host then setup a pre-filler that will unpack the local image
+ 		// to try and speed up the rsync of the incoming volume by avoiding the need to
+ 		// transfer the base image files too.
+-		if args.MigrationType.FSType == migration.MigrationFSType_RSYNC {
++		if args.AllowBaseImage && args.MigrationType.FSType == migration.MigrationFSType_RSYNC {
+ 			fingerprint := inst.ExpandedConfig()["volatile.base_image"]
+ 			imageExists := false
+ 

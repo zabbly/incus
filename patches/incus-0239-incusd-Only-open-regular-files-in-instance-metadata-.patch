@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:22:54 -0500
+Subject: [PATCH] incusd: Only open regular files in instance metadata handlers
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Also strip the metadata before the instance path gets published.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 080c4c1b208443108e402aa00c18c322480db949)
+---
+ cmd/incusd/instance_logs.go        |  2 +-
+ cmd/incusd/instance_metadata.go    | 58 ++++++++++++++++++++++++++----
+ internal/server/storage/backend.go | 36 ++++++++++---------
+ 3 files changed, 72 insertions(+), 24 deletions(-)
+
+diff --git a/cmd/incusd/instance_logs.go b/cmd/incusd/instance_logs.go
+index 07ac674afe..dd08d4b6d3 100644
+--- a/cmd/incusd/instance_logs.go
++++ b/cmd/incusd/instance_logs.go
+@@ -582,7 +582,7 @@ func instanceExecOutputGet(d *Daemon, r *http.Request) response.Response {
+ 
+ 	reverter.Add(func() { _ = root.Close() })
+ 
+-	f, err := root.Open(file)
++	f, err := instanceOpenRegularFile(root, file, os.O_RDONLY, 0)
+ 	if err != nil {
+ 		if errors.Is(err, os.ErrNotExist) {
+ 			return response.NotFound(fmt.Errorf("Exec record-output file %q not found", file))
+diff --git a/cmd/incusd/instance_metadata.go b/cmd/incusd/instance_metadata.go
+index 1a5acd7a8c..2466ac332a 100644
+--- a/cmd/incusd/instance_metadata.go
++++ b/cmd/incusd/instance_metadata.go
+@@ -12,6 +12,7 @@ import (
+ 	"strings"
+ 
+ 	"go.yaml.in/yaml/v4"
++	"golang.org/x/sys/unix"
+ 
+ 	internalInstance "github.com/lxc/incus/v7/internal/instance"
+ 	"github.com/lxc/incus/v7/internal/server/instance"
+@@ -128,13 +129,13 @@ func instanceMetadataGet(d *Daemon, r *http.Request) response.Response {
+ 	defer logger.WarnOnError(root.Close, "Failed to close instance root")
+ 
+ 	// Read the metadata (if missing, just return empty result).
+-	metadataFile, err := root.Open("metadata.yaml")
++	metadataFile, err := instanceOpenRegularFile(root, "metadata.yaml", os.O_RDONLY, 0)
+ 	if err != nil {
+ 		if errors.Is(err, fs.ErrNotExist) {
+ 			return response.SyncResponse(true, api.ImageMetadata{})
+ 		}
+ 
+-		return response.InternalError(err)
++		return response.SmartError(err)
+ 	}
+ 
+ 	defer logger.WarnOnError(metadataFile.Close, "Failed to close metadata file")
+@@ -251,9 +252,9 @@ func instanceMetadataPatch(d *Daemon, r *http.Request) response.Response {
+ 
+ 	// Read the existing data.
+ 	metadata := api.ImageMetadata{}
+-	metadataFile, err := root.Open("metadata.yaml")
++	metadataFile, err := instanceOpenRegularFile(root, "metadata.yaml", os.O_RDONLY, 0)
+ 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+-		return response.InternalError(err)
++		return response.SmartError(err)
+ 	}
+ 
+ 	if err == nil {
+@@ -404,7 +405,18 @@ func doInstanceMetadataUpdate(s *state.State, inst instance.Instance, metadata a
+ 
+ 	defer logger.WarnOnError(root.Close, "Failed to close instance root")
+ 
+-	err = root.WriteFile("metadata.yaml", data, 0o644)
++	metadataFile, err := instanceOpenRegularFile(root, "metadata.yaml", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
++	if err != nil {
++		return response.SmartError(err)
++	}
++
++	_, err = metadataFile.Write(data)
++	if err != nil {
++		_ = metadataFile.Close()
++		return response.InternalError(err)
++	}
++
++	err = metadataFile.Close()
+ 	if err != nil {
+ 		return response.InternalError(err)
+ 	}
+@@ -549,7 +561,7 @@ func instanceMetadataTemplatesGet(d *Daemon, r *http.Request) response.Response
+ 
+ 	// Create a temporary file with the template content (since the container
+ 	// storage might not be available when the file is read from FileResponse)
+-	template, err := root.Open(templatePath)
++	template, err := instanceOpenRegularFile(root, templatePath, os.O_RDONLY, 0)
+ 	if err != nil {
+ 		if errors.Is(err, fs.ErrNotExist) {
+ 			return response.NotFound(fmt.Errorf("Template %q not found", templateName))
+@@ -708,7 +720,7 @@ func instanceMetadataTemplatesPost(d *Daemon, r *http.Request) response.Response
+ 	}
+ 
+ 	// Write the new template
+-	template, err := root.OpenFile(templatePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
++	template, err := instanceOpenRegularFile(root, templatePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+ 	if err != nil {
+ 		return response.SmartError(err)
+ 	}
+@@ -843,6 +855,38 @@ func instanceMetadataTemplatesDelete(d *Daemon, r *http.Request) response.Respon
+ 	return response.EmptySyncResponse
+ }
+ 
++// instanceOpenRegularFile opens name within root, refusing anything that isn't a regular file.
++func instanceOpenRegularFile(root *os.Root, name string, flag int, perm os.FileMode) (*os.File, error) {
++	// Don't even open device nodes or pipes, that can block or have side effects.
++	fi, err := root.Lstat(name)
++	if err != nil && !errors.Is(err, fs.ErrNotExist) {
++		return nil, err
++	}
++
++	if err == nil && !fi.Mode().IsRegular() {
++		return nil, api.StatusErrorf(http.StatusBadRequest, "%q isn't a regular file", name)
++	}
++
++	// The entry may have been replaced since, so never block and check what actually got opened.
++	f, err := root.OpenFile(name, flag|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, perm)
++	if err != nil {
++		return nil, err
++	}
++
++	fi, err = f.Stat()
++	if err != nil {
++		_ = f.Close()
++		return nil, err
++	}
++
++	if !fi.Mode().IsRegular() {
++		_ = f.Close()
++		return nil, api.StatusErrorf(http.StatusBadRequest, "%q isn't a regular file", name)
++	}
++
++	return f, nil
++}
++
+ // Return the template path relative to the instance root.
+ func getContainerTemplatePath(filename string) (string, error) {
+ 	if strings.Contains(filename, "/") {
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index 0f64476360..d5204bcf54 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -1449,6 +1449,12 @@ func (b *backend) CreateInstanceFromCopy(inst instance.Instance, src instance.In
+ 		}
+ 	}
+ 
++	// Strip unsafe symlinks, including any hidden in a copied-from snapshot, before the instance path exists.
++	err = b.stripInstanceMetadata(inst, op)
++	if err != nil {
++		return err
++	}
++
+ 	// Setup the symlinks.
+ 	err = b.ensureInstanceSymlink(inst.Type(), inst.Project().Name, inst.Name(), vol.MountPath())
+ 	if err != nil {
+@@ -1462,12 +1468,6 @@ func (b *backend) CreateInstanceFromCopy(inst instance.Instance, src instance.In
+ 		}
+ 	}
+ 
+-	// Strip unsafe symlinks, including any hidden in a copied-from snapshot.
+-	err = b.stripInstanceMetadata(inst, op)
+-	if err != nil {
+-		return err
+-	}
+-
+ 	reverter.Success()
+ 	return nil
+ }
+@@ -2249,17 +2249,19 @@ func (b *backend) CreateInstanceFromImage(inst instance.Instance, fingerprint st
+ 		}
+ 	}
+ 
+-	err = b.ensureInstanceSymlink(inst.Type(), inst.Project().Name, inst.Name(), vol.MountPath())
++	// Strip unsafe symlinks introduced by the image before the instance path exists.
++	err = b.stripInstanceMetadata(inst, op)
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	// Strip unsafe symlinks introduced by the image.
+-	err = b.stripInstanceMetadata(inst, op)
++	err = b.ensureInstanceSymlink(inst.Type(), inst.Project().Name, inst.Name(), vol.MountPath())
+ 	if err != nil {
+ 		return err
+ 	}
+ 
++	reverter.Add(func() { _ = b.removeInstanceSymlink(inst.Type(), inst.Project().Name, inst.Name()) })
++
+ 	err = inst.DeferTemplateApply(instance.TemplateTriggerCreate)
+ 	if err != nil {
+ 		return err
+@@ -2614,6 +2616,14 @@ func (b *backend) CreateInstanceFromMigration(inst instance.Instance, conn io.Re
+ 		reverter.Add(func() { _ = b.DeleteInstance(inst, op) })
+ 	}
+ 
++	// Strip unsafe symlinks from migrated data, skipping intra-cluster moves (no new data, may not be locally mountable).
++	if !isRemoteClusterMove {
++		err = b.stripInstanceMetadata(inst, op)
++		if err != nil {
++			return err
++		}
++	}
++
+ 	err = b.ensureInstanceSymlink(inst.Type(), inst.Project().Name, inst.Name(), vol.MountPath())
+ 	if err != nil {
+ 		return err
+@@ -2626,14 +2636,8 @@ func (b *backend) CreateInstanceFromMigration(inst instance.Instance, conn io.Re
+ 		}
+ 	}
+ 
+-	// Strip unsafe symlinks from migrated data, skipping intra-cluster moves (no new data, may not be locally mountable).
++	// The source's backup file isn't transferred, write our own.
+ 	if !isRemoteClusterMove {
+-		err = b.stripInstanceMetadata(inst, op)
+-		if err != nil {
+-			return err
+-		}
+-
+-		// The source's backup file isn't transferred, write our own.
+ 		err = b.UpdateInstanceBackupFile(inst, true, op)
+ 		if err != nil {
+ 			return err

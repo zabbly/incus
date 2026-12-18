@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:23:48 -0500
+Subject: [PATCH] incusd/storage: Refuse null volume snapshots in the migration
+ index header
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 3b91fd3846c14e6ef3d161a9e5d7ac6b7c4e2d1e)
+---
+ internal/server/storage/backend.go | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index 935e40f441..a9ba547a3d 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -6025,6 +6025,11 @@ func (b *backend) migrationIndexHeaderReceive(l logger.Logger, indexHeaderVersio
+ 			return nil, fmt.Errorf("Failed decoding migration index header: %w", err)
+ 		}
+ 
++		// The index header comes from the source, don't trust its entries.
++		if info.Config != nil && slices.Contains(info.Config.VolumeSnapshots, nil) {
++			return nil, errors.New("Bad volume snapshot definition found in index header")
++		}
++
+ 		l.Debug("Received migration index header, sending response", logger.Ctx{"version": indexHeaderVersion})
+ 
+ 		infoResp := localMigration.InfoResponse{StatusCode: http.StatusOK, Refresh: &refresh}

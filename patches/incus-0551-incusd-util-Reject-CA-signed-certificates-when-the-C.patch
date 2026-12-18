@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Thu, 3 Dec 2026 01:17:18 -0500
+Subject: [PATCH] incusd/util: Reject CA signed certificates when the CRL isn't
+ current
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+This addresses GHSA-cwgv-qhvr-87w4 (CVE pending)
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 9de23be8d61e0beeeff3ad5864483d3f33114e84)
+---
+ doc/authentication.md        |  1 +
+ internal/server/util/http.go | 15 +++++++++++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/doc/authentication.md b/doc/authentication.md
+index fb8315e305..3b3b41e09c 100644
+--- a/doc/authentication.md
++++ b/doc/authentication.md
+@@ -125,6 +125,7 @@ In that mode, only client certificates issued by the CA can be added to the trus
+ Alternatively, you can set {config:option}`server-core:core.trust_ca_certificates` to `true` to have the server automatically trust any valid client certificate issued by the CA.
+ Such certificates don't need to be added to the trust store and get full access to the server, unless they are added to the trust store as restricted certificates.
+ Certificates listed in a `ca.crl` file placed in the server's configuration directory are rejected.
++If that revocation list is outside of its validity period, all certificates relying on the CA are rejected until it is replaced.
+ 
+ ```{caution}
+ Only enable `core.trust_ca_certificates` with a CA dedicated to Incus, as anyone holding a certificate issued by that CA can then administer the server.
+diff --git a/internal/server/util/http.go b/internal/server/util/http.go
+index f0d1d217d0..f89613b796 100644
+--- a/internal/server/util/http.go
++++ b/internal/server/util/http.go
+@@ -181,6 +181,10 @@ func CheckTrustState(cert x509.Certificate, trustedCerts map[string]x509.Certifi
+ 					return false, "" // CRL not signed by CA
+ 				}
+ 
++				if !crlCurrent(crl) {
++					return false, "" // Revocation status unknown.
++				}
++
+ 				for _, revoked := range crl.RevokedCertificateEntries {
+ 					if cert.SerialNumber.Cmp(revoked.SerialNumber) == 0 {
+ 						return false, "" // Certificate is revoked, so not trusted anymore.
+@@ -204,6 +208,17 @@ func CheckTrustState(cert x509.Certificate, trustedCerts map[string]x509.Certifi
+ 	return false, ""
+ }
+ 
++// crlCurrent checks that the revocation list is within its validity period.
++func crlCurrent(crl *x509.RevocationList) bool {
++	now := time.Now()
++	if now.Before(crl.ThisUpdate) || (!crl.NextUpdate.IsZero() && now.After(crl.NextUpdate)) {
++		logger.Warn("Rejecting CA signed certificate as the revocation list is outside of its validity period")
++		return false
++	}
++
++	return true
++}
++
+ // IsRecursionRequest checks whether the given HTTP request is marked with the
+ // "recursion" flag in its form values.
+ func IsRecursionRequest(r *http.Request) bool {

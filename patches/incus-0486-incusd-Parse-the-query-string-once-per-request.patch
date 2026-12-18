@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:32:18 -0500
+Subject: [PATCH] incusd: Parse the query string once per request
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 41aaf7d52bcc8cede82db2f4a89d73e9f46b1531)
+---
+ cmd/incusd/daemon.go                  |  3 ++
+ internal/server/auth/driver_common.go |  7 +++-
+ internal/server/request/const.go      |  3 ++
+ internal/server/request/parse.go      | 47 +++++++++++++++++++--------
+ 4 files changed, 46 insertions(+), 14 deletions(-)
+
+diff --git a/cmd/incusd/daemon.go b/cmd/incusd/daemon.go
+index 932ed58f02..bf17eb14dd 100644
+--- a/cmd/incusd/daemon.go
++++ b/cmd/incusd/daemon.go
+@@ -966,6 +966,9 @@ func (d *Daemon) createCmd(restAPI *http.ServeMux, apiVersion string, c APIEndpo
+ 			ctx := context.WithValue(r.Context(), request.CtxUsername, username)
+ 			ctx = context.WithValue(ctx, request.CtxProtocol, protocol)
+ 
++			// Parse the query string once rather than on every permission check.
++			ctx = request.WithQuery(ctx, r.URL.RawQuery)
++
+ 			if claims != nil {
+ 				ctx = context.WithValue(ctx, request.CtxClaims, claims)
+ 			}
+diff --git a/internal/server/auth/driver_common.go b/internal/server/auth/driver_common.go
+index a15d4b5086..4d9f1e406c 100644
+--- a/internal/server/auth/driver_common.go
++++ b/internal/server/auth/driver_common.go
+@@ -33,6 +33,9 @@ func (c *commonAuthorizer) init(driverName string, l logger.Logger) error {
+ type requestDetails struct {
+ 	common.RequestDetails
+ 
++	// url is only turned into the URL field by actualDetails.
++	url *url.URL
++
+ 	forwardedUsername string
+ 	forwardedProtocol string
+ 	forwardedClaims   map[string]any
+@@ -147,7 +150,7 @@ func (c *commonAuthorizer) requestDetails(r *http.Request) (*requestDetails, err
+ 		}
+ 	}
+ 
+-	values, err := url.ParseQuery(r.URL.RawQuery)
++	values, err := request.Query(r)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("Failed to parse request query parameters: %w", err)
+ 	}
+@@ -161,6 +164,8 @@ func (c *commonAuthorizer) requestDetails(r *http.Request) (*requestDetails, err
+ 			Claims:               claims,
+ 		},
+ 
++		url: r.URL,
++
+ 		forwardedUsername: forwardedUsername,
+ 		forwardedProtocol: forwardedProtocol,
+ 		forwardedClaims:   forwardedClaims,
+diff --git a/internal/server/request/const.go b/internal/server/request/const.go
+index 898269941a..079c9b2340 100644
+--- a/internal/server/request/const.go
++++ b/internal/server/request/const.go
+@@ -37,6 +37,9 @@ const (
+ 
+ 	// CtxForwardedClaims is the forwarded OIDC claims field in request context.
+ 	CtxForwardedClaims CtxKey = "forwarded_claims"
++
++	// CtxQuery is the parsed query string field in request context.
++	CtxQuery CtxKey = "query"
+ )
+ 
+ // Headers.
+diff --git a/internal/server/request/parse.go b/internal/server/request/parse.go
+index a91452d941..0ab698eabe 100644
+--- a/internal/server/request/parse.go
++++ b/internal/server/request/parse.go
+@@ -1,6 +1,7 @@
+ package request
+ 
+ import (
++	"context"
+ 	"net/http"
+ 	"net/url"
+ 
+@@ -19,22 +20,42 @@ func ProjectParam(request *http.Request) string {
+ 	return projectParam
+ }
+ 
++// parsedQuery holds a query string and the result of parsing it.
++type parsedQuery struct {
++	raw    string
++	values url.Values
++	err    error
++}
++
++// WithQuery returns a context holding the parsed query string, so that it is only parsed once per request.
++func WithQuery(ctx context.Context, rawQuery string) context.Context {
++	values, err := url.ParseQuery(rawQuery)
++
++	return context.WithValue(ctx, CtxQuery, &parsedQuery{raw: rawQuery, values: values, err: err})
++}
++
++// Query returns the query parameters directly from the URL, the result must not be modified.
++func Query(request *http.Request) (url.Values, error) {
++	if request.URL == nil {
++		return url.Values{}, nil
++	}
++
++	// Only use the parsed query string if the request still has the same one.
++	parsed, ok := request.Context().Value(CtxQuery).(*parsedQuery)
++	if ok && parsed.raw == request.URL.RawQuery {
++		return parsed.values, parsed.err
++	}
++
++	return url.ParseQuery(request.URL.RawQuery)
++}
++
+ // QueryParam extracts the given query parameter directly from the URL, never from an
+ // encoded body.
+ func QueryParam(request *http.Request, key string) string {
+-	var values url.Values
+-	var err error
+-
+-	if request.URL != nil {
+-		values, err = url.ParseQuery(request.URL.RawQuery)
+-		if err != nil {
+-			logger.Warnf("Failed to parse query string %q: %v", util.RedactURL(request.URL.RawQuery), err)
+-			return ""
+-		}
+-	}
+-
+-	if values == nil {
+-		values = make(url.Values)
++	values, err := Query(request)
++	if err != nil {
++		logger.Warnf("Failed to parse query string %q: %v", util.RedactURL(request.URL.RawQuery), err)
++		return ""
+ 	}
+ 
+ 	return values.Get(key)

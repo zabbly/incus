@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:26:02 -0500
+Subject: [PATCH] incusd/instance: Keep other users out of the devices
+ directories
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 1bfdb4466e3a1419e067beb66c7bf266714c5640)
+---
+ cmd/incusd/patches.go                         | 60 +++++++++++++++++++
+ .../server/instance/drivers/driver_lxc.go     | 28 +++++++--
+ .../server/instance/drivers/driver_qemu.go    |  8 ++-
+ .../server/instance/instance_interface.go     |  1 +
+ 4 files changed, 90 insertions(+), 7 deletions(-)
+
+diff --git a/cmd/incusd/patches.go b/cmd/incusd/patches.go
+index a63b37bbc2..fd2586e62d 100644
+--- a/cmd/incusd/patches.go
++++ b/cmd/incusd/patches.go
+@@ -113,6 +113,7 @@ var patches = []patch{
+ 	{name: "auth_openfga_security_tags", stage: patchPostNetworks, run: patchGenericAuthorization},
+ 	{name: "instance_idmap_base_non_isolated", stage: patchPostDaemonStorage, run: patchInstanceIdmapBaseNonIsolated},
+ 	{name: "clustering_server_cert_name", stage: patchPostDaemonStorage, run: patchClusteringServerCertName},
++	{name: "instance_devices_permissions", stage: patchPostDaemonStorage, run: patchInstanceDevicesPermissions},
+ }
+ 
+ type patchRun func(name string, d *Daemon) error
+@@ -2363,4 +2364,63 @@ func patchNetworkOVNACLAddressSets(_ string, d *Daemon) error {
+ 	return nil
+ }
+ 
++// patchInstanceDevicesPermissions restricts the devices and shared mounts directories of existing instances.
++func patchInstanceDevicesPermissions(_ string, d *Daemon) error {
++	s := d.State()
++
++	instances, err := instance.LoadNodeAll(s, instancetype.Any)
++	if err != nil {
++		return fmt.Errorf("Failed loading local instances: %w", err)
++	}
++
++	for _, inst := range instances {
++		if inst.Type() == instancetype.VM {
++			err := os.Chmod(inst.DevicesPath(), 0o700)
++			if err != nil && !errors.Is(err, fs.ErrNotExist) {
++				return fmt.Errorf("Failed to set directory mode %q: %w", inst.DevicesPath(), err)
++			}
++
++			continue
++		}
++
++		c, ok := inst.(instance.Container)
++		if !ok {
++			continue
++		}
++
++		idmapset, err := c.CurrentIdmap()
++		if err != nil {
++			logger.Warn("Failed getting instance ID map", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
++			continue
++		}
++
++		// Only root in the container needs to traverse those.
++		rootGID := int64(0)
++		if idmapset != nil {
++			_, rootGID = idmapset.ShiftIntoNS(0, 0)
++			if rootGID < 0 {
++				rootGID = 0
++			}
++		}
++
++		for _, path := range []string{inst.DevicesPath(), c.ShmountsPath()} {
++			if !util.PathExists(path) {
++				continue
++			}
++
++			err = os.Chown(path, 0, int(rootGID))
++			if err != nil {
++				return fmt.Errorf("Failed to set directory ownership %q: %w", path, err)
++			}
++
++			err = os.Chmod(path, 0o710)
++			if err != nil {
++				return fmt.Errorf("Failed to set directory mode %q: %w", path, err)
++			}
++		}
++	}
++
++	return nil
++}
++
+ // Patches end here
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 650f8b3259..215f15d9f3 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -2316,14 +2316,30 @@ func (d *lxc) startCommon() (string, []func() error, error) {
+ 		return "", nil, err
+ 	}
+ 
+-	err = os.MkdirAll(d.DevicesPath(), 0o711)
+-	if err != nil {
+-		return "", nil, err
++	// Only root in the container needs to traverse those (through its group so it can't alter them).
++	rootGID := int64(0)
++	if nextIdmap != nil {
++		_, rootGID = nextIdmap.ShiftIntoNS(0, 0)
++		if rootGID < 0 {
++			rootGID = 0
++		}
+ 	}
+ 
+-	err = os.MkdirAll(d.ShmountsPath(), 0o711)
+-	if err != nil {
+-		return "", nil, err
++	for _, dirPath := range []string{d.DevicesPath(), d.ShmountsPath()} {
++		err = os.MkdirAll(dirPath, 0o710)
++		if err != nil {
++			return "", nil, err
++		}
++
++		err = os.Chown(dirPath, 0, int(rootGID))
++		if err != nil {
++			return "", nil, err
++		}
++
++		err = os.Chmod(dirPath, 0o710)
++		if err != nil {
++			return "", nil, err
++		}
+ 	}
+ 
+ 	volatileSet := make(map[string]string)
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index e5bbf9eda5..5c180ceacf 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -1739,7 +1739,13 @@ func (d *qemu) start(stateful bool, op *operationlock.InstanceOperation) error {
+ 		return err
+ 	}
+ 
+-	err = os.MkdirAll(d.DevicesPath(), 0o711)
++	// Disk shares stay mounted in there while the VM runs, keep other users out.
++	err = os.MkdirAll(d.DevicesPath(), 0o700)
++	if err != nil {
++		return err
++	}
++
++	err = os.Chmod(d.DevicesPath(), 0o700)
+ 	if err != nil {
+ 		op.Done(err)
+ 		return err
+diff --git a/internal/server/instance/instance_interface.go b/internal/server/instance/instance_interface.go
+index b7c1e457f4..79d7be914a 100644
+--- a/internal/server/instance/instance_interface.go
++++ b/internal/server/instance/instance_interface.go
+@@ -183,6 +183,7 @@ type Instance interface {
+ 	LogPath() string
+ 	RunPath() string
+ 	DevicesPath() string
++	ShmountsPath() string
+ 
+ 	// Storage.
+ 	StoragePool() (string, error)

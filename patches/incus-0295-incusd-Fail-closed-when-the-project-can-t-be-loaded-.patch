@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:22:28 -0500
+Subject: [PATCH] incusd: Fail closed when the project can't be loaded for
+ authorization
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 3e2c88d375860d885d5917dd504f3ee3edaf3700)
+---
+ cmd/incusd/daemon.go | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/cmd/incusd/daemon.go b/cmd/incusd/daemon.go
+index 811ffac451..61a7c031bd 100644
+--- a/cmd/incusd/daemon.go
++++ b/cmd/incusd/daemon.go
+@@ -385,6 +385,11 @@ func allowPermission(objectType auth.ObjectType, entitlement auth.Entitlement, m
+ 				return nil
+ 			})
+ 			if err != nil {
++				// Fail closed unless the project doesn't exist, as nothing is inherited through it.
++				if !response.IsNotFoundError(err) {
++					expandProjectErr = err
++				}
++
+ 				return projectName
+ 			}
+ 

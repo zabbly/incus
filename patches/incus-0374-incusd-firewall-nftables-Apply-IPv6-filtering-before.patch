@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:44:05 -0500
+Subject: [PATCH] incusd/firewall/nftables: Apply IPv6 filtering before
+ accepting DHCPv6 and router solicitations
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit ee0f569e38f7d6e6c26cb72e4a47792456351b2a)
+---
+ .../server/firewall/drivers/drivers_nftables_templates.go | 8 +++-----
+ 1 file changed, 3 insertions(+), 5 deletions(-)
+
+diff --git a/internal/server/firewall/drivers/drivers_nftables_templates.go b/internal/server/firewall/drivers/drivers_nftables_templates.go
+index d8b0130638..5da3f14db2 100644
+--- a/internal/server/firewall/drivers/drivers_nftables_templates.go
++++ b/internal/server/firewall/drivers/drivers_nftables_templates.go
+@@ -249,11 +249,6 @@ chain in{{.chainSeparator}}{{.deviceLabel}} {
+ 	iifname "{{.hostName}}" ether type ip drop
+ 	{{ end }}
+ 
+-	{{ if or .aclInDropRules .aclInRejectRules .aclInAcceptRules .aclOutDropRules .aclOutAcceptRules .aclInDefaultRule .ipv6NetsList }}
+-	iifname "{{.hostName}}" ether type ip6 ip6 saddr fe80::/10 ip6 daddr ff02::1:2 udp dport 547 accept
+-	iifname "{{.hostName}}" ether type ip6 ip6 saddr fe80::/10 ip6 daddr ff02::2 icmpv6 type 133 accept
+-	{{ end }}
+-
+ 	# IPv6 filtering
+ 	{{ if .ipv6NetsList }}
+ 	iifname "{{.hostName}}" ether type ip6 icmpv6 type 134 drop
+@@ -273,6 +268,9 @@ chain in{{.chainSeparator}}{{.deviceLabel}} {
+ 	iifname "{{.hostName}}" ether type arp accept
+ 	iifname "{{.hostName}}" ip6 nexthdr ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+ 
++	iifname "{{.hostName}}" ether type ip6 ip6 saddr fe80::/10 ip6 daddr ff02::1:2 udp dport 547 accept
++	iifname "{{.hostName}}" ether type ip6 ip6 saddr fe80::/10 ip6 daddr ff02::2 icmpv6 type 133 accept
++
+ 	{{ if .dnsIPv4 }}
+ 	{{ range .dnsIPv4 }}
+ 	iifname "{{$.hostName}}" ip daddr "{{.}}" tcp dport 53 accept

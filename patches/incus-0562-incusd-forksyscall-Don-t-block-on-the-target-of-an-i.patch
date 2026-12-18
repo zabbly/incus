@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Wed, 9 Dec 2026 23:52:28 -0500
+Subject: [PATCH] incusd/forksyscall: Don't block on the target of an
+ intercepted setxattr
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 9fcd1caeebce1447a7012c27d4dd3145ce585627)
+---
+ cmd/incusd/main_forksyscall.go | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/cmd/incusd/main_forksyscall.go b/cmd/incusd/main_forksyscall.go
+index 68db9df3e6..88207a48a8 100644
+--- a/cmd/incusd/main_forksyscall.go
++++ b/cmd/incusd/main_forksyscall.go
+@@ -397,6 +397,7 @@ static void setxattr_emulate(void)
+ 	int whiteout;
+ 	void *data;
+ 	size_t size;
++	struct stat st;
+ 
+ 	pid = atoi(advance_arg(true));
+ 	pidfd = atoi(advance_arg(true));
+@@ -425,12 +426,18 @@ static void setxattr_emulate(void)
+ 		_exit(EXIT_FAILURE);
+ 	}
+ 
+-	target_fd = open(target, O_RDONLY | O_CLOEXEC);
++	// Never wait on the target (FIFO or device).
++	target_fd = open(target, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+ 	if (target_fd < 0) {
+ 		fprintf(stderr, "%d", errno);
+ 		_exit(EXIT_FAILURE);
+ 	}
+ 
++	if (fstat(target_fd, &st) || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) {
++		fprintf(stderr, "%d", EPERM);
++		_exit(EXIT_FAILURE);
++	}
++
+ 	caps = cap_get_pid(pid);
+ 	if (!caps) {
+ 		fprintf(stderr, "%d", ENOANO);

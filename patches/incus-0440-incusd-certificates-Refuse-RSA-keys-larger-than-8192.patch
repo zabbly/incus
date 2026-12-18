@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:26:50 -0500
+Subject: [PATCH] incusd/certificates: Refuse RSA keys larger than 8192bit
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 16e4f982310656c548b563a0a20a52c96870750c)
+---
+ cmd/incusd/certificates.go | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/cmd/incusd/certificates.go b/cmd/incusd/certificates.go
+index 597f2f47c8..48211e2c88 100644
+--- a/cmd/incusd/certificates.go
++++ b/cmd/incusd/certificates.go
+@@ -1583,6 +1583,11 @@ func certificateValidate(cert *x509.Certificate) error {
+ 		if pubKey.Size()*8 < 2048 {
+ 			return errors.New("RSA key is too weak (minimum of 2048bit)")
+ 		}
++
++		// Larger keys aren't accepted by the TLS stack and are costly to verify against.
++		if pubKey.Size()*8 > 8192 {
++			return errors.New("RSA key is too large (maximum of 8192bit)")
++		}
+ 	}
+ 
+ 	return nil

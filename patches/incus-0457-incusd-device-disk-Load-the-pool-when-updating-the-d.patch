@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:21:27 -0500
+Subject: [PATCH] incusd/device/disk: Load the pool when updating the dependent
+ flag of an invalid device
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit c9e4c43070eceec69933c7ff586a16ca951319df)
+---
+ internal/server/device/disk.go | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/internal/server/device/disk.go b/internal/server/device/disk.go
+index 5697fadb73..3b599350c5 100644
+--- a/internal/server/device/disk.go
++++ b/internal/server/device/disk.go
+@@ -3723,6 +3723,14 @@ func (d *disk) updateDependentConfig() (func() error, error) {
+ 		return nil, err
+ 	}
+ 
++	// The pool may not have been loaded if validation failed.
++	if d.pool == nil {
++		d.pool, err = storagePools.LoadByName(d.state, d.config["pool"])
++		if err != nil {
++			return nil, fmt.Errorf("Failed to get storage pool %q: %w", d.config["pool"], err)
++		}
++	}
++
+ 	var dbVolume *db.StorageVolume
+ 	err = d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 		dbVolume, err = tx.GetStoragePoolVolume(ctx, d.pool.ID(), storageProjectName, db.StoragePoolVolumeTypeCustom, volName, true)

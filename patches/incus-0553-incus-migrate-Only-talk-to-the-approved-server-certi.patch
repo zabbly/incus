@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Thu, 3 Dec 2026 01:17:18 -0500
+Subject: [PATCH] incus-migrate: Only talk to the approved server certificate
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+This addresses GHSA-56hv-f7cx-cvpm (CVE-2026-135371)
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 8299af453344b368ee183cdc0946885c8d1a93dd)
+---
+ cmd/incus-migrate/main_migrate.go | 10 ++++++---
+ cmd/incus-migrate/utils.go        | 37 ++++++++++++++++++-------------
+ 2 files changed, 29 insertions(+), 18 deletions(-)
+
+diff --git a/cmd/incus-migrate/main_migrate.go b/cmd/incus-migrate/main_migrate.go
+index 45646f13a6..a76df97bd5 100644
+--- a/cmd/incus-migrate/main_migrate.go
++++ b/cmd/incus-migrate/main_migrate.go
+@@ -3,6 +3,8 @@ package main
+ import (
+ 	"bufio"
+ 	"context"
++	"crypto/x509"
++	"encoding/pem"
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
+@@ -351,10 +353,11 @@ func (c *cmdMigrate) askServer() (incus.InstanceServer, string, error) {
+ 	}
+ 
+ 	// Attempt to connect
++	var certificate *x509.Certificate
+ 	server, err := incus.ConnectIncus(serverURL, &args)
+ 	if err != nil {
+ 		// Failed to connect using the system CA, so retrieve the remote certificate.
+-		certificate, err := localtls.GetRemoteCertificate(serverURL, args.UserAgent)
++		certificate, err = localtls.GetRemoteCertificate(serverURL, args.UserAgent)
+ 		if err != nil {
+ 			return nil, "", fmt.Errorf("Failed to get remote certificate: %w", err)
+ 		}
+@@ -374,7 +377,8 @@ func (c *cmdMigrate) askServer() (incus.InstanceServer, string, error) {
+ 			return nil, "", errors.New("Server certificate rejected by user")
+ 		}
+ 
+-		args.InsecureSkipVerify = true
++		// Only talk to the server that was just approved.
++		args.TLSServerCert = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw}))
+ 		server, err = incus.ConnectIncus(serverURL, &args)
+ 		if err != nil {
+ 			return nil, "", fmt.Errorf("Failed to connect to server: %w", err)
+@@ -474,7 +478,7 @@ func (c *cmdMigrate) askServer() (incus.InstanceServer, string, error) {
+ 		authType = api.AuthenticationMethodTLS
+ 	}
+ 
+-	return c.connectTarget(serverURL, certPath, keyPath, authType, token)
++	return c.connectTarget(serverURL, certPath, keyPath, authType, token, certificate)
+ }
+ 
+ func (c *cmdMigrate) run(_ *cobra.Command, _ []string) error {
+diff --git a/cmd/incus-migrate/utils.go b/cmd/incus-migrate/utils.go
+index edd15c848d..07d6fda9e7 100644
+--- a/cmd/incus-migrate/utils.go
++++ b/cmd/incus-migrate/utils.go
+@@ -170,7 +170,8 @@ func (m *cmdMigrate) connectLocal() (incus.InstanceServer, error) {
+ 	return incus.ConnectIncusUnix("", &args)
+ }
+ 
+-func (m *cmdMigrate) connectTarget(uri string, certPath string, keyPath string, authType string, token string) (incus.InstanceServer, string, error) {
++// connectTarget connects to the target server, pinning the certificate if one is provided.
++func (m *cmdMigrate) connectTarget(uri string, certPath string, keyPath string, authType string, token string, certificate *x509.Certificate) (incus.InstanceServer, string, error) {
+ 	args := incus.ConnectionArgs{
+ 		AuthType: authType,
+ 	}
+@@ -217,29 +218,35 @@ func (m *cmdMigrate) connectTarget(uri string, certPath string, keyPath string,
+ 		args.TLSClientKey = string(clientKey)
+ 	}
+ 
+-	// Attempt to connect using the system CA
+ 	args.UserAgent = fmt.Sprintf("LXC-MIGRATE %s", version.Version)
+-	c, err := incus.ConnectIncus(uri, &args)
+ 
+-	var certificate *x509.Certificate
+-	if err != nil {
+-		// Failed to connect using the system CA, so retrieve the remote certificate
+-		certificate, err = localtls.GetRemoteCertificate(uri, args.UserAgent)
++	// A token can only be sent to the server it was issued for.
++	if token != "" {
++		rawToken, err := localtls.CertificateTokenDecode(token)
+ 		if err != nil {
+ 			return nil, "", err
+ 		}
++
++		if certificate == nil {
++			certificate, err = localtls.GetRemoteCertificate(uri, args.UserAgent)
++			if err != nil {
++				return nil, "", err
++			}
++		}
++
++		if rawToken.Fingerprint != localtls.CertFingerprint(certificate) {
++			return nil, "", errors.New("Certificate fingerprint mismatch between certificate token and server")
++		}
+ 	}
+ 
+-	// Handle certificate prompt
++	// Only talk to the expected server certificate if we have one.
+ 	if certificate != nil {
+-		serverCrt := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw})
+-		args.TLSServerCert = string(serverCrt)
++		args.TLSServerCert = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw}))
++	}
+ 
+-		// Setup a new connection, this time with the remote certificate
+-		c, err = incus.ConnectIncus(uri, &args)
+-		if err != nil {
+-			return nil, "", err
+-		}
++	c, err := incus.ConnectIncus(uri, &args)
++	if err != nil {
++		return nil, "", err
+ 	}
+ 
+ 	// Get server information

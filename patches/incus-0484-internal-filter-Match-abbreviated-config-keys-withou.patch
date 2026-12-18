@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:30:27 -0500
+Subject: [PATCH] internal/filter: Match abbreviated config keys without
+ splitting or sorting
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b38b1f37934d7b6e9f7afaca867542b3f364c7d6)
+---
+ internal/filter/value.go      | 39 ++++++++++++++--------------
+ internal/filter/value_test.go | 49 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 69 insertions(+), 19 deletions(-)
+
+diff --git a/internal/filter/value.go b/internal/filter/value.go
+index e9eaa67506..275149f5b0 100644
+--- a/internal/filter/value.go
++++ b/internal/filter/value.go
+@@ -1,9 +1,7 @@
+ package filter
+ 
+ import (
+-	"maps"
+ 	"reflect"
+-	"slices"
+ 	"strings"
+ 
+ 	"github.com/lxc/incus/v7/shared/api"
+@@ -11,24 +9,15 @@ import (
+ 
+ // DotPrefixMatch finds the shortest unambiguous identifier for a given namespace.
+ func DotPrefixMatch(short string, full string) bool {
+-	fullMembs := strings.Split(full, ".")
+-	shortMembs := strings.Split(short, ".")
++	// Only the namespace (up to the first dot) may be abbreviated, compare the rest without splitting.
++	namespace, _, _ := strings.Cut(full, ".")
+ 
+-	if len(fullMembs) != len(shortMembs) {
++	shortNamespace, ok := strings.CutSuffix(short, full[len(namespace):])
++	if !ok {
+ 		return false
+ 	}
+ 
+-	if !strings.HasPrefix(fullMembs[0], shortMembs[0]) {
+-		return false
+-	}
+-
+-	for i := 1; i < len(fullMembs); i++ {
+-		if fullMembs[i] != shortMembs[i] {
+-			return false
+-		}
+-	}
+-
+-	return true
++	return strings.HasPrefix(namespace, shortNamespace)
+ }
+ 
+ // ValueOf returns the value of the given field.
+@@ -57,13 +46,25 @@ func ValueOf(obj any, field string) any {
+ 				return v
+ 			}
+ 
+-			// Fall back to prefix matching, in sorted order for determinism.
+-			for _, k := range slices.Sorted(maps.Keys(m)) {
++			// Fall back to prefix matching, using the first match in sorted order for determinism.
++			match := ""
++			found := false
++
++			for k := range m {
++				if found && k >= match {
++					continue
++				}
++
+ 				if DotPrefixMatch(field, k) {
+-					return m[k]
++					match = k
++					found = true
+ 				}
+ 			}
+ 
++			if found {
++				return m[match]
++			}
++
+ 			return m[field]
+ 
+ 		case reflect.Map:
+diff --git a/internal/filter/value_test.go b/internal/filter/value_test.go
+index b8f1ea6ff2..a76116fda1 100644
+--- a/internal/filter/value_test.go
++++ b/internal/filter/value_test.go
+@@ -1,6 +1,7 @@
+ package filter_test
+ 
+ import (
++	"strings"
+ 	"testing"
+ 	"time"
+ 
+@@ -21,11 +22,59 @@ func TestDotPrefixMatch(t *testing.T) {
+ 	pass = pass && !filter.DotPrefixMatch("user.bla", "user.blah")
+ 	pass = pass && !filter.DotPrefixMatch("s.priv", "security.privileged")
+ 
++	// The number of members must be the same.
++	pass = pass && filter.DotPrefixMatch("arch", "architecture")
++	pass = pass && !filter.DotPrefixMatch("u", "user.blah")
++	pass = pass && !filter.DotPrefixMatch("u.blah", "user")
++	pass = pass && !filter.DotPrefixMatch("u.blah.blah", "user.blah")
++	pass = pass && !filter.DotPrefixMatch("u.b.blah", "user.b.b.blah")
++
+ 	if !pass {
+ 		t.Error("failed prefix matching")
+ 	}
+ }
+ 
++func TestDotPrefixMatch_Allocations(t *testing.T) {
++	short := strings.Repeat("a.", 1000) + "a"
++
++	// This runs for every key of an object, so it mustn't split the user provided identifier.
++	allocs := testing.AllocsPerRun(10, func() {
++		filter.DotPrefixMatch(short, "user.blah")
++	})
++
++	assert.Zero(t, allocs)
++}
++
++func TestValueOf_ConfigPrefix(t *testing.T) {
++	config := map[string]string{
++		"user.foo":     "user",
++		"ui.foo":       "ui",
++		"volatile.foo": "volatile",
++		"user.foo.bar": "nested",
++	}
++
++	cases := map[string]any{}
++	cases["user.foo"] = "user"
++	cases["us.foo"] = "user"
++	cases["v.foo"] = "volatile"
++	cases["u.foo.bar"] = "nested"
++
++	// The first match in sorted order wins.
++	cases["u.foo"] = "ui"
++
++	// No match.
++	cases["u"] = ""
++	cases["u.bar"] = ""
++	cases["u.foo.bar.baz"] = ""
++
++	for field := range cases {
++		t.Run(field, func(t *testing.T) {
++			value := filter.ValueOf(config, field)
++			assert.Equal(t, cases[field], value)
++		})
++	}
++}
++
+ func TestValueOf_Instance(t *testing.T) {
+ 	date := time.Date(2020, 1, 29, 11, 10, 32, 0, time.UTC)
+ 	instance := api.Instance{

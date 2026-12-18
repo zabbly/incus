@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:03:31 -0500
+Subject: [PATCH] incusd/network/ovn: Only check peer targets of the same
+ project for being a child network
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit ca9f89054fe2f15b49bdd98f0ee7e549c38089f1)
+---
+ internal/server/network/driver_ovn.go | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index 7a5edaa90c..aa798d08fb 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -9236,9 +9236,12 @@ func (n *ovn) PeerCreate(peer api.NetworkPeersPost) error {
+ 		}
+ 
+ 		// The target may not exist yet when setting up a mutual peering, so only check it if it does.
+-		targetNet, err := LoadByName(n.state, peer.TargetProject, peer.TargetNetwork)
+-		if err == nil && targetNet.Config()["parent"] != "" {
+-			return api.StatusErrorf(http.StatusBadRequest, "Target network %q is a child network, peer with %q instead", peer.TargetNetwork, targetNet.Config()["parent"])
++		// Don't reveal anything about the networks of other projects, those peerings just stay pending.
++		if peer.TargetProject == n.Project() {
++			targetNet, err := LoadByName(n.state, peer.TargetProject, peer.TargetNetwork)
++			if err == nil && targetNet.Type() == "ovn" && targetNet.Config()["parent"] != "" {
++				return api.StatusErrorf(http.StatusBadRequest, "Target network %q is a child network, peer with %q instead", peer.TargetNetwork, targetNet.Config()["parent"])
++			}
+ 		}
+ 
+ 	case "remote":

@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Mon, 7 Dec 2026 23:07:26 -0500
+Subject: [PATCH] incusd: Only accept changes from the server's own pages in
+ browsers
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit ec5a6e6aa5149a80b67e6015cc373d7054be4c7e)
+---
+ cmd/incusd/api.go    | 16 ++++++++++++++++
+ cmd/incusd/daemon.go |  3 +--
+ 2 files changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/cmd/incusd/api.go b/cmd/incusd/api.go
+index ff6af3f13f..5d4519f3cd 100644
+--- a/cmd/incusd/api.go
++++ b/cmd/incusd/api.go
+@@ -8,6 +8,7 @@ import (
+ 	"net/http"
+ 	"net/url"
+ 	"os"
++	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -474,6 +475,21 @@ func isClusterJoiner(r *http.Request) bool {
+ 	return r.Header.Get("User-Agent") == clusterRequest.UserAgentJoiner
+ }
+ 
++// isCrossSiteRequest uses the browser's Fetch metadata to detect requests coming from another site.
++func isCrossSiteRequest(r *http.Request) bool {
++	site := r.Header.Get("Sec-Fetch-Site")
++	if slices.Contains([]string{"cross-site", "same-site"}, site) {
++		return true
++	}
++
++	if slices.Contains([]string{http.MethodGet, http.MethodHead, http.MethodOptions}, r.Method) {
++		return false
++	}
++
++	// A browser only gets to change things from the server's own pages.
++	return site != "" && site != "same-origin"
++}
++
+ type uiHTTPDir struct {
+ 	http.FileSystem
+ }
+diff --git a/cmd/incusd/daemon.go b/cmd/incusd/daemon.go
+index 7d6c4591e8..ec93532c74 100644
+--- a/cmd/incusd/daemon.go
++++ b/cmd/incusd/daemon.go
+@@ -1087,8 +1087,7 @@ func (d *Daemon) createCmd(restAPI *http.ServeMux, apiVersion string, c APIEndpo
+ 			}
+ 
+ 			// Protect against CSRF when using UI with browser that supports Fetch metadata.
+-			// Deny Sec-Fetch-Site when set to cross-origin or same-site.
+-			if slices.Contains([]string{"cross-site", "same-site"}, r.Header.Get("Sec-Fetch-Site")) {
++			if isCrossSiteRequest(r) {
+ 				return response.ErrorResponse(http.StatusForbidden, "Forbidden Sec-Fetch-Site header value")
+ 			}
+ 

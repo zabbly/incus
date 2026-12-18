@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:41:42 -0500
+Subject: [PATCH] incusd/db/images: Scope the cached image source lookup to the
+ project
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 05cc9c42d50f33fcf16bf72f5512e8c12e4d492c)
+---
+ cmd/incusd/daemon_images.go            |  6 ++---
+ cmd/incusd/instance.go                 |  2 +-
+ internal/server/db/db_internal_test.go | 35 ++++++++++++++++++++++++--
+ internal/server/db/images.go           | 22 ++++++++++++----
+ 4 files changed, 54 insertions(+), 11 deletions(-)
+
+diff --git a/cmd/incusd/daemon_images.go b/cmd/incusd/daemon_images.go
+index 2df7c67549..f8f488775b 100644
+--- a/cmd/incusd/daemon_images.go
++++ b/cmd/incusd/daemon_images.go
+@@ -231,8 +231,8 @@ func imageDownload(ctx context.Context, r *http.Request, s *state.State, op *ope
+ 	defer func() { unlock() }()
+ 
+ 	// If auto-update is on and we're being given the image by
+-	// alias, try to use a locally cached image matching the given
+-	// server/protocol/alias, regardless of whether it's stale or
++	// alias, try to use the project's locally cached image matching the
++	// given server/protocol/alias, regardless of whether it's stale or
+ 	// not (we can assume that it will be not *too* stale since
+ 	// auto-update is on).
+ 	interval := s.GlobalConfig.ImagesAutoUpdateIntervalHours()
+@@ -240,7 +240,7 @@ func imageDownload(ctx context.Context, r *http.Request, s *state.State, op *ope
+ 	if args.PreferCached && interval > 0 && alias != fp {
+ 		err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+ 			for _, architecture := range s.OS.Architectures {
+-				cachedFingerprint, err := tx.GetCachedImageSourceFingerprint(ctx, args.Server, args.Protocol, alias, args.Type, architecture)
++				cachedFingerprint, err := tx.GetCachedImageSourceFingerprint(ctx, args.ProjectName, args.Server, args.Protocol, alias, args.Type, architecture)
+ 				if err == nil && cachedFingerprint != fp {
+ 					fp = cachedFingerprint
+ 					break
+diff --git a/cmd/incusd/instance.go b/cmd/incusd/instance.go
+index a30b0c9cba..c8160993d5 100644
+--- a/cmd/incusd/instance.go
++++ b/cmd/incusd/instance.go
+@@ -909,7 +909,7 @@ func getSourceImageFromInstanceSource(ctx context.Context, s *state.State, tx *d
+ 	// As its possible for a remote cached image to have its profiles modified after download.
+ 	if source.Server != "" {
+ 		for _, architecture := range s.OS.Architectures {
+-			cachedFingerprint, err := tx.GetCachedImageSourceFingerprint(ctx, source.Server, source.Protocol, *imageRef, instType, architecture)
++			cachedFingerprint, err := tx.GetCachedImageSourceFingerprint(ctx, projectName, source.Server, source.Protocol, *imageRef, instType, architecture)
+ 			if err == nil && cachedFingerprint != sourceImageHash {
+ 				sourceImageHash = cachedFingerprint
+ 				break
+diff --git a/internal/server/db/db_internal_test.go b/internal/server/db/db_internal_test.go
+index 110f366b44..61332ce4ef 100644
+--- a/internal/server/db/db_internal_test.go
++++ b/internal/server/db/db_internal_test.go
+@@ -282,7 +282,38 @@ func (s *dbTestSuite) Test_GetCachedImageSourceFingerprint() {
+ 		err = tx.CreateImageSource(ctx, imageID, "server.remote", "simplestreams", "", "test")
+ 		s.Nil(err)
+ 
+-		fingerprint, err := tx.GetCachedImageSourceFingerprint(ctx, "server.remote", "simplestreams", "test", "container", 0)
++		fingerprint, err := tx.GetCachedImageSourceFingerprint(ctx, "default", "server.remote", "simplestreams", "test", "container", 0)
++		s.Nil(err)
++		s.Equal(fingerprint, "fingerprint")
++		return nil
++	})
++}
++
++func (s *dbTestSuite) Test_GetCachedImageSourceFingerprint_other_project() {
++	project := "default"
++
++	_ = s.db.Transaction(context.TODO(), func(ctx context.Context, tx *ClusterTx) error {
++		imageID, _, err := tx.GetImage(ctx, "fingerprint", cluster.ImageFilter{Project: &project})
++		s.Nil(err)
++
++		err = tx.CreateImageSource(ctx, imageID, "server.remote", "simplestreams", "", "test")
++		s.Nil(err)
++
++		// A project with its own images doesn't get another project's cached image.
++		id, err := cluster.CreateProject(ctx, tx.Tx(), cluster.Project{Name: "own"})
++		s.Nil(err)
++
++		err = cluster.CreateProjectConfig(ctx, tx.Tx(), id, map[string]string{"features.images": "true"})
++		s.Nil(err)
++
++		_, err = tx.GetCachedImageSourceFingerprint(ctx, "own", "server.remote", "simplestreams", "test", "container", 0)
++		s.True(api.StatusErrorCheck(err, http.StatusNotFound))
++
++		// A project without its own images uses those of the default project.
++		_, err = cluster.CreateProject(ctx, tx.Tx(), cluster.Project{Name: "shared"})
++		s.Nil(err)
++
++		fingerprint, err := tx.GetCachedImageSourceFingerprint(ctx, "shared", "server.remote", "simplestreams", "test", "container", 0)
+ 		s.Nil(err)
+ 		s.Equal(fingerprint, "fingerprint")
+ 		return nil
+@@ -327,7 +358,7 @@ func (s *dbTestSuite) Test_GetCachedImageSourceFingerprint_no_match() {
+ 		err = tx.CreateImageSource(ctx, imageID, "server.remote", "simplestreams", "", "test")
+ 		s.Nil(err)
+ 
+-		_, err = tx.GetCachedImageSourceFingerprint(ctx, "server.remote", "incus", "test", "container", 0)
++		_, err = tx.GetCachedImageSourceFingerprint(ctx, "default", "server.remote", "incus", "test", "container", 0)
+ 		s.True(api.StatusErrorCheck(err, http.StatusNotFound))
+ 		return nil
+ 	})
+diff --git a/internal/server/db/images.go b/internal/server/db/images.go
+index 1eb41fc275..72aad2551e 100644
+--- a/internal/server/db/images.go
++++ b/internal/server/db/images.go
+@@ -267,9 +267,10 @@ func (c *ClusterTx) CreateImageSource(ctx context.Context, id int, server string
+ }
+ 
+ // GetCachedImageSourceFingerprint tries to find a source entry of a locally
+-// cached image that matches the given remote details (server, protocol and
+-// alias). Return the fingerprint linked to the matching entry, if any.
+-func (c *ClusterTx) GetCachedImageSourceFingerprint(ctx context.Context, server string, protocol string, alias string, typeName string, architecture int) (string, error) {
++// cached image in the given project that matches the given remote details
++// (server, protocol and alias). Return the fingerprint linked to the matching
++// entry, if any.
++func (c *ClusterTx) GetCachedImageSourceFingerprint(ctx context.Context, project string, server string, protocol string, alias string, typeName string, architecture int) (string, error) {
+ 	imageType := instancetype.Any
+ 	if typeName != "" {
+ 		var err error
+@@ -290,14 +291,25 @@ func (c *ClusterTx) GetCachedImageSourceFingerprint(ctx context.Context, server
+ 		return "", fmt.Errorf("Invalid protocol: %s", protocol)
+ 	}
+ 
++	enabled, err := cluster.ProjectHasImages(ctx, c.tx, project)
++	if err != nil {
++		return "", fmt.Errorf("Check if project has images: %w", err)
++	}
++
++	if !enabled {
++		project = "default"
++	}
++
+ 	q := `SELECT images.fingerprint
+ 			FROM images_source
+ 			INNER JOIN images
+ 			ON images_source.image_id=images.id
+-			WHERE server=? AND protocol=? AND alias=? AND auto_update=1 AND images.architecture=?
++			INNER JOIN projects
++			ON images.project_id=projects.id
++			WHERE projects.name=? AND server=? AND protocol=? AND alias=? AND auto_update=1 AND images.architecture=?
+ `
+ 
+-	args := []any{server, protocolInt, alias, architecture}
++	args := []any{project, server, protocolInt, alias, architecture}
+ 	if imageType != instancetype.Any {
+ 		q += "AND images.type=?\n"
+ 		args = append(args, imageType)

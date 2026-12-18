@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:33:47 -0500
+Subject: [PATCH] incusd: Refuse tarballs with more than one backup index or
+ metadata.yaml
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 8bac33f21ab66f70bfc59defb1935d633a297691)
+---
+ cmd/incusd/images.go                  | 5 +++++
+ internal/server/backup/backup_info.go | 5 +++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/cmd/incusd/images.go b/cmd/incusd/images.go
+index ebd3ab7384..5de942f35c 100644
+--- a/cmd/incusd/images.go
++++ b/cmd/incusd/images.go
+@@ -1712,6 +1712,11 @@ func getImageMetadata(fname string) (*api.ImageMetadata, string, error) {
+ 		}
+ 
+ 		if hdr.Name == "metadata.yaml" || hdr.Name == "./metadata.yaml" {
++			// The size limit is per file and another metadata.yaml would add to the first one.
++			if hasMeta {
++				return nil, "unknown", errors.New("Metadata tarball has more than one metadata.yaml")
++			}
++
+ 			loader, err := yaml.NewLoader(localUtil.MaxBytesReader(tr, 1024*1024), localUtil.YAMLNoAliases)
+ 			if err != nil {
+ 				return nil, "unknown", err
+diff --git a/internal/server/backup/backup_info.go b/internal/server/backup/backup_info.go
+index 5ffabeed7e..35b71160c1 100644
+--- a/internal/server/backup/backup_info.go
++++ b/internal/server/backup/backup_info.go
+@@ -89,6 +89,11 @@ func GetInfo(r io.ReadSeeker, sysOS *sys.OS, outputPath string, maxSize int64) (
+ 		}
+ 
+ 		if hdr.Name == backupIndexPath {
++			// The size limit is per file and another index would add to the first one.
++			if hasIndexFile {
++				return nil, fmt.Errorf("Backup has more than one %q", backupIndexPath)
++			}
++
+ 			loader, err := yaml.NewLoader(localUtil.MaxBytesReader(tr, 1024*1024), localUtil.YAMLNoAliases)
+ 			if err != nil {
+ 				return nil, err

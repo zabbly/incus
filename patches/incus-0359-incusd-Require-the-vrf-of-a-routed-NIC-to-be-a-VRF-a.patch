@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:39:48 -0500
+Subject: [PATCH] incusd: Require the vrf of a routed NIC to be a VRF allowed
+ in the project
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit f449202a7aa97303f5b4b07eb3900ccaa702b9cb)
+---
+ internal/server/device/nic_routed.go        | 24 ++++++++++++------
+ internal/server/project/permissions.go      |  4 +++
+ internal/server/project/permissions_test.go | 27 +++++++++++++++++++++
+ 3 files changed, 48 insertions(+), 7 deletions(-)
+
+diff --git a/internal/server/device/nic_routed.go b/internal/server/device/nic_routed.go
+index d91c151d60..bcd434afff 100644
+--- a/internal/server/device/nic_routed.go
++++ b/internal/server/device/nic_routed.go
+@@ -417,6 +417,23 @@ func (d *nicRouted) validateEnvironment() error {
+ 		return errors.New("Requires name property to start")
+ 	}
+ 
++	if d.config["vrf"] != "" {
++		// Check if the vrf interface exists.
++		if !network.InterfaceExists(d.config["vrf"]) {
++			return fmt.Errorf("VRF %q doesn't exist", d.config["vrf"])
++		}
++
++		// Any other kind of master would make the host interface a port of it.
++		vrf, err := ip.LinkByName(d.config["vrf"])
++		if err != nil {
++			return fmt.Errorf("Failed getting VRF %q: %w", d.config["vrf"], err)
++		}
++
++		if vrf.Kind != "vrf" {
++			return fmt.Errorf("Interface %q is not a VRF", d.config["vrf"])
++		}
++	}
++
+ 	if d.config["parent"] != "" {
+ 		// Check parent interface exists (don't use d.effectiveParentName here as we want to check the
+ 		// parent of any VLAN interface exists too). The VLAN interface will be created later if needed.
+@@ -501,13 +518,6 @@ func (d *nicRouted) validateEnvironment() error {
+ 		}
+ 	}
+ 
+-	if d.config["vrf"] != "" {
+-		// Check if the vrf interface exists.
+-		if !network.InterfaceExists(d.config["vrf"]) {
+-			return fmt.Errorf("VRF %q doesn't exist", d.config["vrf"])
+-		}
+-	}
+-
+ 	return nil
+ }
+ 
+diff --git a/internal/server/project/permissions.go b/internal/server/project/permissions.go
+index 649b4bfbb1..7c8da13411 100644
+--- a/internal/server/project/permissions.go
++++ b/internal/server/project/permissions.go
+@@ -1027,6 +1027,10 @@ func checkRestrictions(project api.Project, instances []api.Instance, profiles [
+ 					}
+ 				}
+ 
++				if device["vrf"] != "" && !NetworkAllowed(project.Config, device["vrf"], false) {
++					return errors.New("VRF not allowed in project")
++				}
++
+ 				return nil
+ 			}
+ 
+diff --git a/internal/server/project/permissions_test.go b/internal/server/project/permissions_test.go
+index 9436b7136b..ba48635d56 100644
+--- a/internal/server/project/permissions_test.go
++++ b/internal/server/project/permissions_test.go
+@@ -276,6 +276,33 @@ func TestAllowProfileCreation_Restricted(t *testing.T) {
+ 	assert.NoError(t, err)
+ }
+ 
++// The VRF of a routed NIC has to be listed in restricted.networks.access.
++func TestAllowProfileCreation_RestrictedNetworksAccessVRF(t *testing.T) {
++	tx, cleanup := db.NewTestClusterTx(t)
++	defer cleanup()
++
++	ctx := context.Background()
++	id, err := cluster.CreateProject(ctx, tx.Tx(), cluster.Project{Name: "p1"})
++	require.NoError(t, err)
++
++	err = cluster.CreateProjectConfig(ctx, tx.Tx(), id, map[string]string{"restricted": "true", "restricted.devices.nic": "allow", "restricted.networks.access": "vrf0"})
++	require.NoError(t, err)
++
++	req := api.ProfilesPost{
++		Name: "routed",
++		ProfilePut: api.ProfilePut{
++			Devices: map[string]map[string]string{"eth0": {"type": "nic", "nictype": "routed", "vrf": "br1"}},
++		},
++	}
++
++	err = project.AllowProfileCreation(tx, "p1", req)
++	assert.ErrorContains(t, err, "VRF not allowed in project")
++
++	req.Devices["eth0"]["vrf"] = "vrf0"
++	err = project.AllowProfileCreation(tx, "p1", req)
++	assert.NoError(t, err)
++}
++
+ // Pull mode migration is refused in a restricted project.
+ func TestAllowInstanceMigrationSource_Restricted(t *testing.T) {
+ 	tx, cleanup := db.NewTestClusterTx(t)

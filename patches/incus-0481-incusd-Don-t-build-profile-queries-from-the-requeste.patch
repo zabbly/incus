@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:28:05 -0500
+Subject: [PATCH] incusd: Don't build profile queries from the requested
+ profile list
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 0f63f09314ca430e339bd3e3200225ad71a9046c)
+---
+ cmd/incusd/instances_post.go           | 45 ++++++++++++++------------
+ internal/server/db/cluster/profiles.go | 13 ++++++--
+ 2 files changed, 35 insertions(+), 23 deletions(-)
+
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index e48024516f..31d1aee52c 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -1730,19 +1730,34 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
+ 
+ 		// Load profiles.
+ 		if len(req.Profiles) > 0 {
+-			profileFilters := make([]dbCluster.ProfileFilter, 0, len(req.Profiles))
+-			for _, profileName := range req.Profiles {
+-				profileFilters = append(profileFilters, dbCluster.ProfileFilter{
+-					Project: &profileProject,
+-					Name:    &profileName,
+-				})
+-			}
+-
+-			dbProfiles, err := dbCluster.GetProfiles(ctx, tx.Tx(), profileFilters...)
++			// Load all profiles of the project rather than building a query from the client provided list.
++			dbProjectProfiles, err := dbCluster.GetProfiles(ctx, tx.Tx(), dbCluster.ProfileFilter{Project: &profileProject})
+ 			if err != nil {
+ 				return err
+ 			}
+ 
++			profilesByName := make(map[string]dbCluster.Profile, len(dbProjectProfiles))
++			for _, dbProfile := range dbProjectProfiles {
++				profilesByName[dbProfile.Name] = dbProfile
++			}
++
++			// Validate the requested profiles.
++			dbProfiles := make([]dbCluster.Profile, 0, len(dbProjectProfiles))
++			checkedProfiles := map[string]bool{}
++			for _, profileName := range req.Profiles {
++				profile, found := profilesByName[profileName]
++				if !found {
++					return fmt.Errorf("Requested profile %q doesn't exist", profileName)
++				}
++
++				if checkedProfiles[profileName] {
++					return api.StatusErrorf(http.StatusBadRequest, "Duplicate profile found in request")
++				}
++
++				checkedProfiles[profileName] = true
++				dbProfiles = append(dbProfiles, profile)
++			}
++
+ 			dbProfileConfigs, err := dbCluster.GetReferencedProfileConfigs(ctx, tx.Tx(), dbProfiles)
+ 			if err != nil {
+ 				return err
+@@ -1753,17 +1768,7 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
+ 				return err
+ 			}
+ 
+-			profilesByName := make(map[string]dbCluster.Profile, len(dbProfiles))
+-			for _, dbProfile := range dbProfiles {
+-				profilesByName[dbProfile.Name] = dbProfile
+-			}
+-
+-			for _, profileName := range req.Profiles {
+-				profile, found := profilesByName[profileName]
+-				if !found {
+-					return fmt.Errorf("Requested profile %q doesn't exist", profileName)
+-				}
+-
++			for _, profile := range dbProfiles {
+ 				apiProfile, err := profile.ToAPI(ctx, tx.Tx(), dbProfileConfigs, dbProfileDevices)
+ 				if err != nil {
+ 					return err
+diff --git a/internal/server/db/cluster/profiles.go b/internal/server/db/cluster/profiles.go
+index 91325c221c..44f7ffd07a 100644
+--- a/internal/server/db/cluster/profiles.go
++++ b/internal/server/db/cluster/profiles.go
+@@ -108,11 +108,18 @@ func GetProfilesIfEnabled(ctx context.Context, tx *sql.Tx, projectName string, n
+ 		projectName = "default"
+ 	}
+ 
++	// Only query each profile once as the list of names may come from a client and hold duplicates.
++	profilesByName := map[string]*Profile{}
+ 	profiles := make([]Profile, 0, len(names))
+ 	for _, name := range names {
+-		profile, err := GetProfile(ctx, tx, projectName, name)
+-		if err != nil {
+-			return nil, err
++		profile, found := profilesByName[name]
++		if !found {
++			profile, err = GetProfile(ctx, tx, projectName, name)
++			if err != nil {
++				return nil, err
++			}
++
++			profilesByName[name] = profile
+ 		}
+ 
+ 		profiles = append(profiles, *profile)

@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:32:07 -0500
+Subject: [PATCH] incusd/storage/btrfs: Only accept real subvolumes from
+ received streams
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 17380ec1c170a76f936c542acc8d5849b0b043cd)
+---
+ .../storage/drivers/driver_btrfs_utils.go     | 22 +++++++++++++++++++
+ .../storage/drivers/driver_btrfs_volumes.go   | 12 ++++++++++
+ 2 files changed, 34 insertions(+)
+
+diff --git a/internal/server/storage/drivers/driver_btrfs_utils.go b/internal/server/storage/drivers/driver_btrfs_utils.go
+index 8a3a9127a8..f80f35edc6 100644
+--- a/internal/server/storage/drivers/driver_btrfs_utils.go
++++ b/internal/server/storage/drivers/driver_btrfs_utils.go
+@@ -885,5 +885,27 @@ func (d *btrfs) receiveSubVolume(r io.Reader, receivePath string, tracker *iopro
+ 
+ 	subVolPath := filepath.Join(receivePath, filename)
+ 
++	// The stream is only confined to receivePath, what it left there may not be a subvolume.
++	err = d.checkReceivedSubvolume(subVolPath)
++	if err != nil {
++		return "", err
++	}
++
+ 	return subVolPath, nil
+ }
++
++// checkReceivedSubvolume ensures that path is a subvolume of the pool reached without following any symlink.
++func (d *btrfs) checkReceivedSubvolume(path string) error {
++	poolMountPath := GetPoolMountPath(d.name)
++
++	rel, err := filepath.Rel(poolMountPath, path)
++	if err != nil {
++		return err
++	}
++
++	if !d.isSubvolumeBeneath(poolMountPath, rel) {
++		return fmt.Errorf("Invalid received subvolume %q", path)
++	}
++
++	return nil
++}
+diff --git a/internal/server/storage/drivers/driver_btrfs_volumes.go b/internal/server/storage/drivers/driver_btrfs_volumes.go
+index 5541b6a1dd..4f5cf4cb5f 100644
+--- a/internal/server/storage/drivers/driver_btrfs_volumes.go
++++ b/internal/server/storage/drivers/driver_btrfs_volumes.go
+@@ -404,6 +404,12 @@ func (d *btrfs) CreateVolumeFromBackup(vol Volume, srcBackup backup.Info, srcDat
+ 	}
+ 
+ 	for _, copyOp := range copyOps {
++		// Later streams may have replaced it or a directory leading to it.
++		err = d.checkReceivedSubvolume(copyOp.src)
++		if err != nil {
++			return nil, nil, err
++		}
++
+ 		err = d.setSubvolumeReadonlyProperty(copyOp.src, false)
+ 		if err != nil {
+ 			return nil, nil, err
+@@ -780,6 +786,12 @@ func (d *btrfs) createVolumeFromMigrationOptimized(vol Volume, conn io.ReadWrite
+ 
+ 	// Make all received subvolumes read-write and move them to their final destination
+ 	for _, op := range copyOps {
++		// Later streams may have replaced it or a directory leading to it.
++		err = d.checkReceivedSubvolume(op.src)
++		if err != nil {
++			return err
++		}
++
+ 		err = d.setSubvolumeReadonlyProperty(op.src, false)
+ 		if err != nil {
+ 			return err

@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:26:08 -0500
+Subject: [PATCH] incusd/storage: Don't follow symlinks when sending block
+ volume files
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Also take the custom volume snapshot lock before loading the volume.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 88f99acc0c66dfe7ec4d3e66993e0b8311c5c3bb)
+---
+ internal/server/storage/backend.go            | 17 +++++++-------
+ .../server/storage/drivers/generic_vfs.go     | 22 ++++++++++++++++++-
+ 2 files changed, 29 insertions(+), 10 deletions(-)
+
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index d5204bcf54..a892427412 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -7142,6 +7142,14 @@ func (b *backend) CreateCustomVolumeSnapshot(projectName, volName string, newSna
+ 
+ 	fullSnapshotName := drivers.GetSnapshotVolumeName(volName, newSnapshotName)
+ 
++	// Only one snapshot is made at a time, lock before loading the volume as it may change while waiting.
++	unlock, err := locking.Lock(context.TODO(), drivers.OperationLockName("CreateCustomVolumeSnapshot", b.name, drivers.VolumeTypeCustom, "", project.StorageVolume(projectName, volName)))
++	if err != nil {
++		return err
++	}
++
++	defer unlock()
++
+ 	// Check snapshot volume doesn't exist already.
+ 	volume, err := VolumeDBGet(b, projectName, fullSnapshotName, drivers.VolumeTypeCustom)
+ 	if err != nil && !response.IsNotFoundError(err) {
+@@ -7190,15 +7198,6 @@ func (b *backend) CreateCustomVolumeSnapshot(projectName, volName string, newSna
+ 	volStorageName := project.StorageVolume(projectName, fullSnapshotName)
+ 	vol := b.GetVolume(drivers.VolumeTypeCustom, contentType, volStorageName, parentVol.Config)
+ 
+-	// Lock this operation to ensure that the only one snapshot is made at the time.
+-	// Other operations will wait for this one to finish.
+-	unlock, err := locking.Lock(context.TODO(), drivers.OperationLockName("CreateCustomVolumeSnapshot", b.name, vol.Type(), contentType, volName))
+-	if err != nil {
+-		return err
+-	}
+-
+-	defer unlock()
+-
+ 	// Create the snapshot on the storage device.
+ 	err = b.driver.CreateVolumeSnapshot(vol, op)
+ 	if err != nil {
+diff --git a/internal/server/storage/drivers/generic_vfs.go b/internal/server/storage/drivers/generic_vfs.go
+index 97fe07239f..991696ba0f 100644
+--- a/internal/server/storage/drivers/generic_vfs.go
++++ b/internal/server/storage/drivers/generic_vfs.go
+@@ -9,6 +9,8 @@ import (
+ 	"path/filepath"
+ 	"strings"
+ 
++	"golang.org/x/sys/unix"
++
+ 	"github.com/lxc/incus/v7/internal/instancewriter"
+ 	"github.com/lxc/incus/v7/internal/linux"
+ 	"github.com/lxc/incus/v7/internal/migration"
+@@ -214,13 +216,31 @@ func genericVFSMigrateVolume(d Driver, s *state.State, vol Volume, conn io.ReadW
+ 			return fmt.Errorf("Error getting VM block volume disk path: %w", err)
+ 		}
+ 
+-		from, err := os.Open(path)
++		// A block file inside the volume may have been replaced with a symlink (or a FIFO to block on).
++		flags := os.O_RDONLY
++		inVolume := strings.HasPrefix(path, internalUtil.AddSlash(vol.MountPath()))
++		if inVolume {
++			flags |= unix.O_NOFOLLOW | unix.O_NONBLOCK
++		}
++
++		from, err := os.OpenFile(path, flags, 0)
+ 		if err != nil {
+ 			return fmt.Errorf("Error opening file for reading %q: %w", path, err)
+ 		}
+ 
+ 		defer logger.WarnOnErrorExcept(from.Close, []error{os.ErrClosed}, "Failed to close file")
+ 
++		if inVolume {
++			fi, err := from.Stat()
++			if err != nil {
++				return err
++			}
++
++			if !fi.Mode().IsRegular() {
++				return fmt.Errorf("Block volume file %q isn't a regular file", path)
++			}
++		}
++
+ 		// Setup progress tracker.
+ 		fromPipe := io.ReadCloser(from)
+ 		if wrapper != nil {

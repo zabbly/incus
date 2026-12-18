@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:27:37 -0500
+Subject: [PATCH] incusd/images: Refuse image requests without a source
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4286d8a8a61e60369de363e4fda35efe59aa8222)
+---
+ cmd/incusd/images.go | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/cmd/incusd/images.go b/cmd/incusd/images.go
+index c6cc529d13..d9ff71a279 100644
+--- a/cmd/incusd/images.go
++++ b/cmd/incusd/images.go
+@@ -1375,6 +1375,7 @@ func imagesPost(d *Daemon, r *http.Request) response.Response {
+ 		return err
+ 	})
+ 	if err != nil {
++		cleanup(builddir, post)
+ 		return response.SmartError(err)
+ 	}
+ 
+@@ -1388,6 +1389,7 @@ func imagesPost(d *Daemon, r *http.Request) response.Response {
+ 	// Is this a container request?
+ 	_, err = post.Seek(0, io.SeekStart)
+ 	if err != nil {
++		cleanup(builddir, post)
+ 		return response.InternalError(err)
+ 	}
+ 
+@@ -1406,6 +1408,11 @@ func imagesPost(d *Daemon, r *http.Request) response.Response {
+ 		imageUpload = true
+ 	}
+ 
++	if !imageUpload && req.Source == nil {
++		cleanup(builddir, post)
++		return response.BadRequest(errors.New("Missing image source"))
++	}
++
+ 	// A token only admits the raw upload it was issued for.
+ 	if !trusted && !imageUpload {
+ 		cleanup(builddir, post)
+@@ -1453,6 +1460,7 @@ func imagesPost(d *Daemon, r *http.Request) response.Response {
+ 
+ 			_, err = post.Seek(0, io.SeekStart)
+ 			if err != nil {
++				cleanup(builddir, post)
+ 				return response.InternalError(err)
+ 			}
+ 

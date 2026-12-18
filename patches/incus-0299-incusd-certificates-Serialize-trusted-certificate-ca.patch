@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:28:58 -0500
+Subject: [PATCH] incusd/certificates: Serialize trusted certificate cache
+ refreshes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit f6dba07c56f5c63ca0c3b7fbddf1ae2bfb0b2d95)
+---
+ cmd/incusd/certificates.go | 7 +++++++
+ cmd/incusd/daemon.go       | 3 +++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/cmd/incusd/certificates.go b/cmd/incusd/certificates.go
+index f9e6a88d2b..4ce460dd06 100644
+--- a/cmd/incusd/certificates.go
++++ b/cmd/incusd/certificates.go
+@@ -249,6 +249,10 @@ func certificatesGet(d *Daemon, r *http.Request) response.Response {
+ func updateCertificateCache(d *Daemon) {
+ 	s := d.State()
+ 
++	// Serialize refreshes so that an older read of the database can't replace a newer one.
++	d.clientCertsMutex.Lock()
++	defer d.clientCertsMutex.Unlock()
++
+ 	logger.Debug("Refreshing trusted certificate cache")
+ 
+ 	var certs []*api.Certificate
+@@ -390,6 +394,9 @@ func certificateCacheProjectRemoved(ctx context.Context, s *state.State, project
+ func updateCertificateCacheFromLocal(d *Daemon) error {
+ 	s := d.State()
+ 
++	d.clientCertsMutex.Lock()
++	defer d.clientCertsMutex.Unlock()
++
+ 	logger.Debug("Refreshing local trusted certificate cache")
+ 
+ 	var certs []*api.Certificate
+diff --git a/cmd/incusd/daemon.go b/cmd/incusd/daemon.go
+index 784e043705..c5d50a2f89 100644
+--- a/cmd/incusd/daemon.go
++++ b/cmd/incusd/daemon.go
+@@ -94,6 +94,9 @@ type Daemon struct {
+ 	bgp         *bgp.Server
+ 	dns         *dns.Server
+ 
++	// Serialize refreshes of clientCerts from the database.
++	clientCertsMutex sync.Mutex
++
+ 	// Event servers
+ 	devIncusEvents   *events.DevIncusServer
+ 	events           *events.Server

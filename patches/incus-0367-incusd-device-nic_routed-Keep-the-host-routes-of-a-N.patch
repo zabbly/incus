@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:45:44 -0500
+Subject: [PATCH] incusd/device/nic_routed: Keep the host routes of a NIC with
+ vrf out of the main table
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit f34dcc84991271f57301338b7b0b098a9dddf8af)
+---
+ doc/config_options.txt                      |  2 ++
+ internal/server/device/nic_routed.go        | 14 ++++++++++++--
+ internal/server/metadata/configuration.json |  4 ++--
+ 3 files changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/doc/config_options.txt b/doc/config_options.txt
+index b4c3d16db9..eff96487b5 100644
+--- a/doc/config_options.txt
++++ b/doc/config_options.txt
+@@ -1644,6 +1644,7 @@ The custom policy routing table ID to add IPv4 static routes to (in addition to
+ :default: "254"
+ :shortdesc: "Comma-delimited list of routing tables IDs to add IPv4 static routes to"
+ :type: "string"
++When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.
+ The `local` routing table (255) cannot be used.
+ 
+ ```
+@@ -1692,6 +1693,7 @@ The custom policy routing table ID to add IPv6 static routes to (in addition to
+ :default: "254"
+ :shortdesc: "Comma-delimited list of routing tables IDs to add IPv6 static routes to"
+ :type: "string"
++When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.
+ The `local` routing table (255) cannot be used.
+ 
+ ```
+diff --git a/internal/server/device/nic_routed.go b/internal/server/device/nic_routed.go
+index aa74400302..20f64a270a 100644
+--- a/internal/server/device/nic_routed.go
++++ b/internal/server/device/nic_routed.go
+@@ -271,6 +271,7 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 		// gendoc:generate(entity=devices, group=nic_routed, key=ipv4.host_tables)
+ 		//
++		// When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.
+ 		// The `local` routing table (255) cannot be used.
+ 		//
+ 		// ---
+@@ -281,6 +282,7 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 		// gendoc:generate(entity=devices, group=nic_routed, key=ipv6.host_tables)
+ 		//
++		// When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.
+ 		// The `local` routing table (255) cannot be used.
+ 		//
+ 		// ---
+@@ -722,16 +724,24 @@ func (d *nicRouted) Start() (*deviceConfig.RunConfig, error) {
+ 				return util.SplitNTrimSpace(v, ",", -1, true)
+ 			}
+ 
++			// The VRF table always gets the routes, keep them out of the main table unless asked for.
++			inVRF := d.config["vrf"] != ""
++
+ 			// Legacy – single key: include it plus 254.
+ 			v = d.config[fmt.Sprintf("%s.host_table", keyPrefix)]
+ 			if v != "" {
+-				if v == "254" {
+-					return []string{"254"} // user asked for main only
++				if v == "254" || inVRF {
++					return []string{v} // user asked for main only, or custom + VRF
+ 				}
+ 
+ 				return []string{v, "254"} // custom + main
+ 			}
+ 
++			// Default – VRF only.
++			if inVRF {
++				return nil
++			}
++
+ 			// Default – main only.
+ 			return []string{"254"}
+ 		}
+diff --git a/internal/server/metadata/configuration.json b/internal/server/metadata/configuration.json
+index 3e0f991c29..0787468fcd 100644
+--- a/internal/server/metadata/configuration.json
++++ b/internal/server/metadata/configuration.json
+@@ -1846,7 +1846,7 @@
+ 					{
+ 						"ipv4.host_tables": {
+ 							"default": "254",
+-							"longdesc": "The `local` routing table (255) cannot be used.\n",
++							"longdesc": "When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.\nThe `local` routing table (255) cannot be used.\n",
+ 							"shortdesc": "Comma-delimited list of routing tables IDs to add IPv4 static routes to",
+ 							"type": "string"
+ 						}
+@@ -1899,7 +1899,7 @@
+ 					{
+ 						"ipv6.host_tables": {
+ 							"default": "254",
+-							"longdesc": "The `local` routing table (255) cannot be used.\n",
++							"longdesc": "When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.\nThe `local` routing table (255) cannot be used.\n",
+ 							"shortdesc": "Comma-delimited list of routing tables IDs to add IPv6 static routes to",
+ 							"type": "string"
+ 						}

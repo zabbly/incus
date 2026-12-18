@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:38:31 -0500
+Subject: [PATCH] incusd/device/nic_bridged: Only use a valid bridge name for
+ the dnsmasq files
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 0501a6d3cc9f694bfe5df678becd4c390e95dde6)
+---
+ internal/server/device/nic_bridged.go | 36 +++++++++++++++++----------
+ 1 file changed, 23 insertions(+), 13 deletions(-)
+
+diff --git a/internal/server/device/nic_bridged.go b/internal/server/device/nic_bridged.go
+index 7a4e6f666f..ccb1179b1b 100644
+--- a/internal/server/device/nic_bridged.go
++++ b/internal/server/device/nic_bridged.go
+@@ -1275,10 +1275,7 @@ func (d *nicBridged) Stop() (*deviceConfig.RunConfig, error) {
+ // postStop is run after the device is removed from the instance.
+ func (d *nicBridged) postStop() error {
+ 	// Handle the case where validation fails but the device still must be removed.
+-	bridgeName := d.config["parent"]
+-	if bridgeName == "" && d.config["network"] != "" {
+-		bridgeName = d.config["network"]
+-	}
++	bridgeName := d.bridgeName()
+ 
+ 	defer func() {
+ 		_ = d.volatileSet(map[string]string{
+@@ -1322,12 +1319,13 @@ func (d *nicBridged) postStop() error {
+ // Remove is run when the device is removed from the instance or the instance is deleted.
+ func (d *nicBridged) Remove(cleanupDependencies bool) error {
+ 	// Handle the case where validation fails but the device still must be removed.
+-	bridgeName := d.config["parent"]
+-	if bridgeName == "" && d.config["network"] != "" {
+-		bridgeName = d.config["network"]
+-	}
++	bridgeName := d.bridgeName()
++
++	// Skip any name that can't be a bridge.
++	validBridge := validate.IsInterfaceName(bridgeName) == nil && bridgeName != ".."
+ 
+-	if bridgeName != "" {
++	// Only managed bridges have dnsmasq files.
++	if validBridge {
+ 		dnsmasq.ConfigMutex.Lock()
+ 		defer dnsmasq.ConfigMutex.Unlock()
+ 
+@@ -1354,6 +1352,16 @@ func (d *nicBridged) Remove(cleanupDependencies bool) error {
+ 	return nil
+ }
+ 
++// bridgeName returns the bridge name (network for managed, parent for unmanaged).
++func (d *nicBridged) bridgeName() string {
++	// The config may not have passed validation, don't trust a leftover parent.
++	if d.config["network"] != "" {
++		return d.config["network"]
++	}
++
++	return d.config["parent"]
++}
++
+ // rebuildDnsmasqEntry rebuilds the dnsmasq host entry if connected to a managed network and reloads dnsmasq.
+ func (d *nicBridged) rebuildDnsmasqEntry() error {
+ 	// Rebuild dnsmasq config if parent is a managed bridge network using dnsmasq.
+@@ -1497,6 +1505,11 @@ func (d *nicBridged) removeFilters(m deviceConfig.Device) {
+ 		d.logger.Error("Failed to remove total protocol network filters", logger.Ctx{"err": err})
+ 	}
+ 
++	// Only managed bridges have dnsmasq files, skip any name that can't be one.
++	if validate.IsInterfaceName(m["parent"]) != nil || m["parent"] == ".." {
++		return
++	}
++
+ 	// Read current static DHCP IP allocation configured from dnsmasq host config (if exists).
+ 	// This covers the case when IPs are not defined in config, but have been assigned in managed DHCP.
+ 	deviceStaticFileName := dnsmasq.StaticAllocationFileName(d.inst.Project().Name, d.inst.Name(), d.Name())
+@@ -2308,10 +2321,7 @@ func (d *nicBridged) getHostMTU() (int, error) {
+ // Register sets up anything needed on startup.
+ func (d *nicBridged) Register() error {
+ 	// Determine the bridge name (parent is set for unmanaged, network for managed).
+-	bridgeName := d.config["parent"]
+-	if bridgeName == "" && d.config["network"] != "" {
+-		bridgeName = d.config["network"]
+-	}
++	bridgeName := d.bridgeName()
+ 
+ 	// Re-attach the host-side veth to its bridge if it has become orphaned.
+ 	networkVethFillFromVolatile(d.config, d.volatileGet())

@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:23:12 -0500
+Subject: [PATCH] incusd: Bound the database lookups of unauthenticated VM
+ guest API requests
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit f07e05b0a1a41a1841f06bab30ad178ed658ce30)
+---
+ cmd/incusd/api_vsock.go | 51 +++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 46 insertions(+), 5 deletions(-)
+
+diff --git a/cmd/incusd/api_vsock.go b/cmd/incusd/api_vsock.go
+index 90a41107a3..3a285b3c8f 100644
+--- a/cmd/incusd/api_vsock.go
++++ b/cmd/incusd/api_vsock.go
+@@ -3,8 +3,10 @@ package main
+ import (
+ 	"context"
+ 	"crypto/x509"
++	"errors"
+ 	"fmt"
+ 	"net/http"
++	"sync"
+ 
+ 	"github.com/lxc/incus/v7/internal/server/db"
+ 	"github.com/lxc/incus/v7/internal/server/db/cluster"
+@@ -13,6 +15,36 @@ import (
+ 	localUtil "github.com/lxc/incus/v7/internal/server/util"
+ )
+ 
++// agentAuthMax is the number of requests a VM can have going through authentication at once.
++const agentAuthMax = 64
++
++var (
++	agentAuths   = map[int]int{}
++	agentAuthsMu sync.Mutex
++)
++
++// agentAuthStart registers an authentication attempt and returns a function to call once it's over.
++func agentAuthStart(vsockID int) (func(), error) {
++	agentAuthsMu.Lock()
++	defer agentAuthsMu.Unlock()
++
++	if agentAuths[vsockID] >= agentAuthMax {
++		return nil, errors.New("Too many concurrent requests")
++	}
++
++	agentAuths[vsockID]++
++
++	return func() {
++		agentAuthsMu.Lock()
++		defer agentAuthsMu.Unlock()
++
++		agentAuths[vsockID]--
++		if agentAuths[vsockID] <= 0 {
++			delete(agentAuths, vsockID)
++		}
++	}, nil
++}
++
+ func authenticateAgentCert(s *state.State, r *http.Request) (bool, instance.Instance, error) {
+ 	var vsockID int
+ 
+@@ -21,9 +53,22 @@ func authenticateAgentCert(s *state.State, r *http.Request) (bool, instance.Inst
+ 		return false, nil, err
+ 	}
+ 
++	// Don't look anything up without a client certificate.
++	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
++		return false, nil, nil
++	}
++
++	// Bound the database load of a guest that isn't trusted yet.
++	authDone, err := agentAuthStart(vsockID)
++	if err != nil {
++		return false, nil, err
++	}
++
++	defer authDone()
++
+ 	var clusterInsts []cluster.Instance
+ 
+-	err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
++	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 		var err error
+ 
+ 		clusterInsts, err = tx.GetLocalInstancesWithVsockID(ctx, vsockID)
+@@ -37,10 +82,6 @@ func authenticateAgentCert(s *state.State, r *http.Request) (bool, instance.Inst
+ 		return false, nil, err
+ 	}
+ 
+-	if len(r.TLS.PeerCertificates) == 0 {
+-		return false, nil, nil
+-	}
+-
+ 	for _, clusterInst := range clusterInsts {
+ 		inst, err := instance.LoadByProjectAndName(s, clusterInst.Project, clusterInst.Name)
+ 		if err != nil {

@@ -1,0 +1,307 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:59:21 -0500
+Subject: [PATCH] incusd/project: Apply pool disk limits to the upload space
+ budget
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 831519caa26863fe8ea595ad10108868ae0453c2)
+---
+ cmd/incusd/backup.go                        |  2 +-
+ cmd/incusd/instances_post.go                |  4 +-
+ cmd/incusd/storage_buckets.go               |  4 +-
+ cmd/incusd/storage_volumes.go               |  8 +-
+ internal/server/project/permissions.go      | 92 +++++++++++++++++----
+ internal/server/project/permissions_test.go | 51 ++++++++++++
+ 6 files changed, 136 insertions(+), 25 deletions(-)
+
+diff --git a/cmd/incusd/backup.go b/cmd/incusd/backup.go
+index f2ddc93553..a9d89708d4 100644
+--- a/cmd/incusd/backup.go
++++ b/cmd/incusd/backup.go
+@@ -50,7 +50,7 @@ func backupQuotaWriter(s *state.State, projectName string, f io.WriteCloser) (io
+ 	err := s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 		var err error
+ 
+-		budget, err = project.GetSpaceBudget(tx, projectName)
++		budget, err = project.GetSpaceBudget(tx, projectName, "")
+ 
+ 		return err
+ 	})
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index 5feab6ed46..9b761901a7 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -1034,7 +1034,7 @@ func createFromBackup(s *state.State, r *http.Request, projectName string, data
+ 	var budget int64
+ 
+ 	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+-		budget, err = project.GetSpaceBudget(tx, projectName)
++		budget, err = project.GetSpaceBudget(tx, projectName, pool)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -1042,7 +1042,7 @@ func createFromBackup(s *state.State, r *http.Request, projectName string, data
+ 		return nil
+ 	})
+ 	if err != nil {
+-		return response.InternalError(err)
++		return response.SmartError(err)
+ 	}
+ 
+ 	// Stream uploaded backup data into temporary file.
+diff --git a/cmd/incusd/storage_buckets.go b/cmd/incusd/storage_buckets.go
+index 5bd210384d..fcc4a29667 100644
+--- a/cmd/incusd/storage_buckets.go
++++ b/cmd/incusd/storage_buckets.go
+@@ -1738,7 +1738,7 @@ func createStoragePoolBucketFromBackup(s *state.State, r *http.Request, requestP
+ 	var budget int64
+ 
+ 	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+-		budget, err = project.GetSpaceBudget(tx, projectName)
++		budget, err = project.GetSpaceBudget(tx, projectName, pool)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -1746,7 +1746,7 @@ func createStoragePoolBucketFromBackup(s *state.State, r *http.Request, requestP
+ 		return nil
+ 	})
+ 	if err != nil {
+-		return response.InternalError(err)
++		return response.SmartError(err)
+ 	}
+ 
+ 	// Stream uploaded backup data into temporary file.
+diff --git a/cmd/incusd/storage_volumes.go b/cmd/incusd/storage_volumes.go
+index 5b4286270b..c44d040043 100644
+--- a/cmd/incusd/storage_volumes.go
++++ b/cmd/incusd/storage_volumes.go
+@@ -2952,7 +2952,7 @@ func createStoragePoolVolumeFromISO(s *state.State, r *http.Request, requestProj
+ 	var budget int64
+ 
+ 	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+-		budget, err = project.GetSpaceBudget(tx, projectName)
++		budget, err = project.GetSpaceBudget(tx, projectName, pool)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -2960,7 +2960,7 @@ func createStoragePoolVolumeFromISO(s *state.State, r *http.Request, requestProj
+ 		return nil
+ 	})
+ 	if err != nil {
+-		return response.InternalError(err)
++		return response.SmartError(err)
+ 	}
+ 
+ 	// Stream uploaded ISO data into temporary file.
+@@ -3020,7 +3020,7 @@ func createStoragePoolVolumeFromBackup(s *state.State, r *http.Request, requestP
+ 	var budget int64
+ 
+ 	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+-		budget, err = project.GetSpaceBudget(tx, projectName)
++		budget, err = project.GetSpaceBudget(tx, projectName, pool)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -3028,7 +3028,7 @@ func createStoragePoolVolumeFromBackup(s *state.State, r *http.Request, requestP
+ 		return nil
+ 	})
+ 	if err != nil {
+-		return response.InternalError(err)
++		return response.SmartError(err)
+ 	}
+ 
+ 	// Stream uploaded backup data into temporary file.
+diff --git a/internal/server/project/permissions.go b/internal/server/project/permissions.go
+index 847f714c18..649b4bfbb1 100644
+--- a/internal/server/project/permissions.go
++++ b/internal/server/project/permissions.go
+@@ -563,13 +563,23 @@ func GetImageSpaceBudget(tx *db.ClusterTx, projectName string) (int64, error) {
+ 		return -1, nil
+ 	}
+ 
+-	return getSpaceBudget(info)
++	return getSpaceBudget(tx, info, "")
+ }
+ 
+-// GetSpaceBudget returns how much disk space is left in the given project.
++// GetSpaceBudget returns how much disk space is left in the given project on the given storage pool.
++//
++// If no pool is given, the pool with the most space left is used.
+ //
+ // If no limit is in place, return -1.
+-func GetSpaceBudget(tx *db.ClusterTx, projectName string) (int64, error) {
++func GetSpaceBudget(tx *db.ClusterTx, projectName string, poolName string) (int64, error) {
++	// Check that the pool exists as a missing pool can't have a limit.
++	if poolName != "" {
++		_, err := tx.GetStoragePoolID(context.Background(), poolName)
++		if err != nil {
++			return -1, err
++		}
++	}
++
+ 	info, err := fetchProject(tx, projectName, true)
+ 	if err != nil {
+ 		return -1, err
+@@ -579,19 +589,50 @@ func GetSpaceBudget(tx *db.ClusterTx, projectName string) (int64, error) {
+ 		return -1, nil
+ 	}
+ 
+-	return getSpaceBudget(info)
++	return getSpaceBudget(tx, info, poolName)
+ }
+ 
+-func getSpaceBudget(info *projectInfo) (int64, error) {
+-	// If "limits.disk" is not set, the budget is unlimited.
+-	if info.Project.Config["limits.disk"] == "" {
+-		return -1, nil
++func getSpaceBudget(tx *db.ClusterTx, info *projectInfo, poolName string) (int64, error) {
++	// If no pool is given, the data may end up on any of them.
++	poolNames := []string{poolName}
++	if poolName == "" {
++		var err error
++
++		poolNames, err = tx.GetStoragePoolNames(context.Background())
++		if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
++			return -1, fmt.Errorf("Failed loading storage pool names: %w", err)
++		}
+ 	}
+ 
+-	parser := aggregateLimitConfigValueParsers["limits.disk"]
+-	quota, err := parser(info.Project.Config["limits.disk"])
+-	if err != nil {
+-		return -1, err
++	// The pool limits only apply if all the pools the project can use have one.
++	poolKeys := []string{}
++	poolLimited := len(poolNames) > 0
++	for _, name := range poolNames {
++		if !StoragePoolAllowed(info.Project.Config, name) {
++			continue
++		}
++
++		key := projectLimitDiskPool + name
++		if info.Project.Config[key] == "" {
++			poolLimited = false
++			break
++		}
++
++		poolKeys = append(poolKeys, key)
++	}
++
++	keys := []string{}
++	if info.Project.Config["limits.disk"] != "" {
++		keys = append(keys, "limits.disk")
++	}
++
++	if poolLimited {
++		keys = append(keys, poolKeys...)
++	}
++
++	// If neither "limits.disk" nor the pool limits apply, the budget is unlimited.
++	if len(keys) == 0 && !poolLimited {
++		return -1, nil
+ 	}
+ 
+ 	instances, err := expandInstancesConfigAndDevices(info.Instances, info.Profiles)
+@@ -601,16 +642,35 @@ func getSpaceBudget(info *projectInfo) (int64, error) {
+ 
+ 	info.Instances = instances
+ 
+-	totals, err := getTotalsAcrossProjectEntities(info, []string{"limits.disk"}, false)
++	totals, err := getTotalsAcrossProjectEntities(info, keys, false)
+ 	if err != nil {
+ 		return -1, err
+ 	}
+ 
+-	if totals["limits.disk"] < quota {
+-		return quota - totals["limits.disk"], nil
++	// Get what's left of the project limit and on the pool with the most space left.
++	parser := aggregateLimitConfigValueParsers["limits.disk"]
++	budget := int64(-1)
++	poolBudget := int64(0)
++	for _, key := range keys {
++		quota, err := parser(info.Project.Config[key])
++		if err != nil {
++			return -1, err
++		}
++
++		left := max(quota-totals[key], 0)
++		if key == "limits.disk" {
++			budget = left
++		} else {
++			poolBudget = max(poolBudget, left)
++		}
++	}
++
++	// Use the lowest of the two.
++	if poolLimited && (budget < 0 || poolBudget < budget) {
++		budget = poolBudget
+ 	}
+ 
+-	return 0, nil
++	return budget, nil
+ }
+ 
+ // Check that we would not violate the project limits or restrictions if we
+diff --git a/internal/server/project/permissions_test.go b/internal/server/project/permissions_test.go
+index d2b414d262..9436b7136b 100644
+--- a/internal/server/project/permissions_test.go
++++ b/internal/server/project/permissions_test.go
+@@ -490,3 +490,54 @@ func TestAllowInstanceUpdate_NameReused(t *testing.T) {
+ 	err = project.AllowInstanceUpdate(tx, "p1", "v1", ids["c1"], req)
+ 	assert.True(t, api.StatusErrorCheck(err, http.StatusConflict))
+ }
++
++// The space budget takes both the project-wide and the pool-specific disk limits into account.
++func TestGetSpaceBudget_PoolLimits(t *testing.T) {
++	tx, cleanup := db.NewTestClusterTx(t)
++	defer cleanup()
++
++	remoteDriverNames := db.StorageRemoteDriverNames
++	db.StorageRemoteDriverNames = func() []string { return nil }
++	defer func() { db.StorageRemoteDriverNames = remoteDriverNames }()
++
++	ctx := context.Background()
++	id, err := cluster.CreateProject(ctx, tx.Tx(), cluster.Project{Name: "p1"})
++	require.NoError(t, err)
++
++	poolID, err := tx.CreateStoragePool(ctx, "fast", "", "dir", nil)
++	require.NoError(t, err)
++
++	_, err = tx.CreateStoragePool(ctx, "slow", "", "dir", nil)
++	require.NoError(t, err)
++
++	_, err = tx.CreateStoragePoolVolume(ctx, "p1", "v1", "", db.StoragePoolVolumeTypeCustom, poolID, map[string]string{"size": "5B"}, db.StoragePoolVolumeContentTypeFS, time.Now())
++	require.NoError(t, err)
++
++	// Get the budget without a pool and for each of the two pools.
++	budgets := func(config map[string]string) []int64 {
++		err := cluster.UpdateConfig(ctx, tx.Tx(), "projects", "project", int(id), config)
++		require.NoError(t, err)
++
++		result := []int64{}
++		for _, poolName := range []string{"", "fast", "slow"} {
++			budget, err := project.GetSpaceBudget(tx, "p1", poolName)
++			require.NoError(t, err)
++
++			result = append(result, budget)
++		}
++
++		return result
++	}
++
++	assert.Equal(t, []int64{-1, -1, -1}, budgets(map[string]string{"limits.instances": "5"}))
++	assert.Equal(t, []int64{25, 25, 25}, budgets(map[string]string{"limits.disk": "30B"}))
++	assert.Equal(t, []int64{-1, 15, -1}, budgets(map[string]string{"limits.disk.pool.fast": "20B"}))
++	assert.Equal(t, []int64{50, 15, 50}, budgets(map[string]string{"limits.disk.pool.fast": "20B", "limits.disk.pool.slow": "50B"}))
++	assert.Equal(t, []int64{25, 15, 25}, budgets(map[string]string{"limits.disk": "30B", "limits.disk.pool.fast": "20B", "limits.disk.pool.slow": "50B"}))
++	assert.Equal(t, []int64{15, 15, 0}, budgets(map[string]string{"limits.disk.pool.fast": "20B", "limits.disk.pool.slow": "0"}))
++	assert.Equal(t, []int64{15, 15, 0}, budgets(map[string]string{"limits.disk.pool.fast": "20B", "restricted": "true", "restricted.storage-pools.access": "fast"}))
++
++	// A pool that doesn't exist has no budget.
++	_, err = project.GetSpaceBudget(tx, "p1", "missing")
++	assert.True(t, api.StatusErrorCheck(err, http.StatusNotFound))
++}

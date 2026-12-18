@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:44:35 -0500
+Subject: [PATCH] incusd/seccomp: Limit the mknod bind-mount fallback to
+ callers able to mount
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit a4d9d2932916e8eb91c906a2bc04972ee863def8)
+---
+ cmd/incusd/main_forkmount.go                  | 46 ++++++++++++--
+ doc/syscall-interception.md                   |  4 ++
+ .../server/instance/drivers/driver_lxc.go     | 21 +++++--
+ internal/server/seccomp/seccomp.go            | 62 ++++++++++++++++++-
+ test/suites/interception.sh                   | 14 +++++
+ 5 files changed, 138 insertions(+), 9 deletions(-)
+
+diff --git a/cmd/incusd/main_forkmount.go b/cmd/incusd/main_forkmount.go
+index 270c719fc9..11fd43b9b5 100644
+--- a/cmd/incusd/main_forkmount.go
++++ b/cmd/incusd/main_forkmount.go
+@@ -127,6 +127,19 @@ static void create(int fd_src, char *src, char *dest)
+ 	}
+ }
+ 
++// Create the mount point, failing with EEXIST if anything (even a dangling symlink) is at that path.
++static int create_mount_target(const char *dest)
++{
++	int fd;
++
++	fd = open(dest, O_RDONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0000);
++	if (fd < 0)
++		return -1;
++
++	close(fd);
++	return 0;
++}
++
+ static int lxc_safe_ulong(const char *numstr, unsigned long *converted)
+ {
+ 	char *err = NULL;
+@@ -155,12 +168,14 @@ static void do_incus_forkmount(int pidfd, int ns_fd)
+ 	unsigned long mntflags = 0;
+ 	int fd_tree = -EBADF;
+ 	int ret;
+-	char *src, *dest, *idmapType, *flags;
++	char *src, *dest, *idmapType, *flags, *exclusive;
++	struct stat sb;
+ 
+ 	src = advance_arg(true);
+ 	dest = advance_arg(true);
+ 	idmapType = advance_arg(true);
+ 	flags = advance_arg(true);
++	exclusive = advance_arg(true);
+ 
+ 	if (strcmp(idmapType, "idmapped") == 0) {
+ 		int fd_mntns, fd_userns;
+@@ -205,7 +220,30 @@ static void do_incus_forkmount(int pidfd, int ns_fd)
+ 		_exit(1);
+ 	}
+ 
+-	create(-EBADF, src, dest);
++	if (strcmp(exclusive, "1") == 0) {
++		if (stat(src, &sb) < 0) {
++			fprintf(stderr, "Mount source doesn't exist: %s\n", strerror(errno));
++			_exit(1);
++		}
++
++		if (S_ISDIR(sb.st_mode)) {
++			fprintf(stderr, "Exclusive mounts are only supported for files\n");
++			_exit(1);
++		}
++
++		ret = create_mount_target(dest);
++		if (ret < 0 && errno == EEXIST) {
++			fprintf(stderr, "Mount destination %s already exists\n", dest);
++			_exit(EEXIST);
++		}
++
++		if (ret < 0) {
++			fprintf(stderr, "Failed to create mount destination %s: %s\n", dest, strerror(errno));
++			_exit(1);
++		}
++	} else {
++		create(-EBADF, src, dest);
++	}
+ 
+ 	if (access(src, F_OK) < 0) {
+ 		fprintf(stderr, "Mount source doesn't exist: %s\n", strerror(errno));
+@@ -713,8 +751,8 @@ func (c *cmdForkmount) command() *cobra.Command {
+ 	cmd.AddCommand(cmdLXCMount)
+ 
+ 	cmdGoMount := &cobra.Command{}
+-	cmdGoMount.Use = "go-mount <PID> <PidFd> <source> <destination> <idmapType> <flags>"
+-	cmdGoMount.Args = cobra.ExactArgs(6)
++	cmdGoMount.Use = "go-mount <PID> <PidFd> <source> <destination> <idmapType> <flags> <exclusive>"
++	cmdGoMount.Args = cobra.ExactArgs(7)
+ 	cmdGoMount.RunE = c.run
+ 	cmd.AddCommand(cmdGoMount)
+ 
+diff --git a/doc/syscall-interception.md b/doc/syscall-interception.md
+index aef796277d..9baea44976 100644
+--- a/doc/syscall-interception.md
++++ b/doc/syscall-interception.md
+@@ -41,6 +41,10 @@ All file types other than character devices are currently sent to the
+ kernel as usual, so enabling this feature doesn't change their behavior
+ at all.
+ 
++Device nodes on file systems which don't support them are only provided
++to processes holding `CAP_MKNOD` in the user namespace owning their mount
++namespace, and only at a path which doesn't exist yet.
++
+ This can be enabled by setting `security.syscalls.intercept.mknod` to `true`.
+ 
+ ### `bpf`
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 5dffff2c1c..4764856251 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -9049,7 +9049,7 @@ func (d *lxc) unmount() error {
+ // we'll have a deadlock (with a timeout but still). The InitPID() call here is
+ // the exception since the seccomp notifier will make sure to always pass a
+ // valid PID.
+-func (d *lxc) insertMountGo(source, target, fstype string, flags int, mntnsPID int, idmapType idmap.StorageType) error {
++func (d *lxc) insertMountGo(source, target, fstype string, flags int, mntnsPID int, idmapType idmap.StorageType, exclusive bool) error {
+ 	pid := mntnsPID
+ 	if pid <= 0 {
+ 		// Get the init PID
+@@ -9119,6 +9119,12 @@ func (d *lxc) insertMountGo(source, target, fstype string, flags int, mntnsPID i
+ 		target = "/" + target
+ 	}
+ 
++	// Exclusive mounts get a newly created target and fail if one exists.
++	exclusiveStr := "0"
++	if exclusive {
++		exclusiveStr = "1"
++	}
++
+ 	_, err = subprocess.RunCommandInheritFds(
+ 		context.Background(),
+ 		[]*os.File{pidFd},
+@@ -9132,8 +9138,15 @@ func (d *lxc) insertMountGo(source, target, fstype string, flags int, mntnsPID i
+ 		target,
+ 		string(idmapType),
+ 		fmt.Sprintf("%d", shiftfsFlags),
++		exclusiveStr,
+ 	)
+ 	if err != nil {
++		var exitErr *exec.ExitError
++
++		if exclusive && errors.As(err, &exitErr) && exitErr.ExitCode() == int(unix.EEXIST) {
++			return fmt.Errorf("Mount target %q already exists: %w", target, unix.EEXIST)
++		}
++
+ 		return err
+ 	}
+ 
+@@ -9236,7 +9249,7 @@ func (d *lxc) insertMount(source, target, fstype string, flags int, idmapType id
+ 		return d.insertMountLXC(source, target, fstype, flags)
+ 	}
+ 
+-	return d.insertMountGo(source, target, fstype, flags, -1, idmapType)
++	return d.insertMountGo(source, target, fstype, flags, -1, idmapType, false)
+ }
+ 
+ func (d *lxc) removeMount(mount string) error {
+@@ -9322,9 +9335,9 @@ func (d *lxc) InsertSeccompUnixDevice(prefix string, m deviceConfig.Device, pid
+ 	devPath := dev.HostPath
+ 	tgtPath := dev.RelativePath
+ 
+-	// Bind-mount it into the container
++	// Bind-mount it into the container, as mknod it must never land on an existing path.
+ 	defer logger.WarnOnError(func() error { return os.Remove(devPath) }, "Failed to remove device path")
+-	return d.insertMountGo(devPath, tgtPath, "none", unix.MS_BIND, pid, idmap.StorageTypeNone)
++	return d.insertMountGo(devPath, tgtPath, "none", unix.MS_BIND, pid, idmap.StorageTypeNone, true)
+ }
+ 
+ func (d *lxc) removeUnixDevices() error {
+diff --git a/internal/server/seccomp/seccomp.go b/internal/server/seccomp/seccomp.go
+index ecff14b70c..73e8677966 100644
+--- a/internal/server/seccomp/seccomp.go
++++ b/internal/server/seccomp/seccomp.go
+@@ -1353,6 +1353,57 @@ func (siov *Iovec) NotifIDValid() bool {
+ 	return ret == 0 && err == nil
+ }
+ 
++// callerCanMknod reports whether the caller holds CAP_MKNOD in the user namespace owning its mount namespace.
++func (siov *Iovec) callerCanMknod() bool {
++	pid := int(siov.req.pid)
++
++	mntNS, err := os.Open(fmt.Sprintf("/proc/%d/ns/mnt", pid))
++	if err != nil {
++		return false
++	}
++
++	defer func() { _ = mntNS.Close() }()
++
++	// Capabilities only count in the user namespace owning the mount namespace.
++	ownerFd, err := unix.IoctlRetInt(int(mntNS.Fd()), unix.NS_GET_USERNS)
++	if err != nil {
++		return false
++	}
++
++	defer func() { _ = unix.Close(ownerFd) }()
++
++	var ownerNS, callerNS unix.Stat_t
++
++	err = unix.Fstat(ownerFd, &ownerNS)
++	if err != nil {
++		return false
++	}
++
++	err = unix.Stat(fmt.Sprintf("/proc/%d/ns/user", pid), &callerNS)
++	if err != nil {
++		return false
++	}
++
++	if ownerNS.Dev != callerNS.Dev || ownerNS.Ino != callerNS.Ino {
++		return false
++	}
++
++	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3, Pid: int32(pid)}
++	data := [2]unix.CapUserData{}
++
++	err = unix.Capget(&hdr, &data[0])
++	if err != nil {
++		return false
++	}
++
++	if data[unix.CAP_MKNOD/32].Effective&(1<<(unix.CAP_MKNOD%32)) == 0 {
++		return false
++	}
++
++	// Make sure all of this was about the caller and not a later user of its PID.
++	return siov.NotifIDValid()
++}
++
+ func (srv *Server) doDeviceSyscall(c Instance, args *MknodArgs, siov *Iovec) int {
+ 	// The path was read from the caller's memory, which the guest can stall; make sure the caller
+ 	// is still the one blocked in the syscall before acting on its PID.
+@@ -1374,15 +1425,24 @@ func (srv *Server) doDeviceSyscall(c Instance, args *MknodArgs, siov *Iovec) int
+ 	// mknod stuff in it, access will ultimately be denied.
+ 	//
+ 	// Instead go straight to the fallback mechanism of using a bind-mount.
+-	if !strings.HasPrefix(dev["path"], "/dev") {
++	if !strings.HasPrefix(filepath.Clean(dev["path"]), "/dev/") {
+ 		errno := CallForkmknod(c, dev, int(args.cPid), srv.s)
+ 		if errno != int(-C.ENOMEDIUM) {
+ 			return errno
+ 		}
+ 	}
+ 
++	// As with a real device node, the caller needs CAP_MKNOD.
++	if !siov.callerCanMknod() {
++		return int(-C.EPERM)
++	}
++
+ 	err := c.InsertSeccompUnixDevice(fmt.Sprintf("forkmknod.unix.%d", int(args.cPid)), dev, int(args.cPid))
+ 	if err != nil {
++		if errors.Is(err, unix.EEXIST) {
++			return int(-C.EEXIST)
++		}
++
+ 		return int(-C.EPERM)
+ 	}
+ 
+diff --git a/test/suites/interception.sh b/test/suites/interception.sh
+index 261a9b5ca0..3bbcba27c9 100644
+--- a/test/suites/interception.sh
++++ b/test/suites/interception.sh
+@@ -33,6 +33,20 @@ test_interception() {
+     ## Absolute path on tmpfs
+     incus exec c1 -- mknod /dev/mknod-test c 1 3
+ 
++    ## Existing paths are left alone
++    incus exec c1 -- touch /dev/mknod-file
++    incus exec c1 -- ln -s /dev/mknod-missing /dev/mknod-link
++    ! incus exec c1 -- mknod /dev/mknod-test c 1 3 || false
++    ! incus exec c1 -- mknod /dev/mknod-file c 1 3 || false
++    ! incus exec c1 -- mknod /dev/mknod-link c 1 3 || false
++    incus exec c1 -- test -f /dev/mknod-file
++    incus exec c1 -- test -L /dev/mknod-link
++    ! incus exec c1 -- test -e /dev/mknod-missing || false
++
++    ## Unprivileged user
++    ! incus exec c1 --user 1000 -- mknod /dev/mknod-user c 1 3 || false
++    ! incus exec c1 --user 1000 -- mknod /dev/../etc/mknod-user c 1 3 || false
++
+     ## Absolute path on rootfs
+     incus exec c1 -- mknod /root/mknod-test1 c 1 3
+ 

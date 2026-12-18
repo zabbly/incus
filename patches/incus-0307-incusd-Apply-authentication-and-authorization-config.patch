@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:37:24 -0500
+Subject: [PATCH] incusd: Apply authentication and authorization config
+ triggers last
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit deb60e466fc64ad2bd98f94886f6ab3417c1449a)
+---
+ cmd/incusd/api_1.0.go | 66 +++++++++++++++++++++++--------------------
+ 1 file changed, 36 insertions(+), 30 deletions(-)
+
+diff --git a/cmd/incusd/api_1.0.go b/cmd/incusd/api_1.0.go
+index d644927c2c..8bc4b9c242 100644
+--- a/cmd/incusd/api_1.0.go
++++ b/cmd/incusd/api_1.0.go
+@@ -1080,36 +1080,6 @@ func doAPI10UpdateTriggers(d *Daemon, nodeChanged, clusterChanged map[string]str
+ 			return err
+ 		}
+ 	}
+-	if oidcChanged {
+-		oidcIssuer, oidcClientID, oidcScope, oidcAudience, oidcClaim := clusterConf.OIDCServer()
+-
+-		if oidcIssuer == "" || oidcClientID == "" {
+-			d.oidcVerifier = nil
+-		} else {
+-			var err error
+-			d.oidcVerifier, err = oidc.NewVerifier(oidcIssuer, oidcClientID, oidcScope, oidcAudience, oidcClaim)
+-			if err != nil {
+-				return fmt.Errorf("Failed creating verifier: %w", err)
+-			}
+-		}
+-	}
+-
+-	if authorizationChanged {
+-		// Reload only the optional drivers whose config changed.
+-		var reload []string
+-		if openfgaChanged {
+-			reload = append(reload, auth.DriverOpenFGA)
+-		}
+-
+-		if authorizationScriptletChanged {
+-			reload = append(reload, auth.DriverScriptlet)
+-		}
+-
+-		err := d.setupAuthorization(reload...)
+-		if err != nil {
+-			return err
+-		}
+-	}
+ 
+ 	if ovnChanged {
+ 		err := d.setupOVN()
+@@ -1161,5 +1131,41 @@ func doAPI10UpdateTriggers(d *Daemon, nodeChanged, clusterChanged map[string]str
+ 		}
+ 	}
+ 
++	// Apply authentication and authorization last as triggers aren't undone on failure.
++	var oidcVerifier *oidc.Verifier
++	if oidcChanged {
++		oidcIssuer, oidcClientID, oidcScope, oidcAudience, oidcClaim := clusterConf.OIDCServer()
++
++		if oidcIssuer != "" && oidcClientID != "" {
++			var err error
++			oidcVerifier, err = oidc.NewVerifier(oidcIssuer, oidcClientID, oidcScope, oidcAudience, oidcClaim)
++			if err != nil {
++				return fmt.Errorf("Failed creating verifier: %w", err)
++			}
++		}
++	}
++
++	if authorizationChanged {
++		// Reload only the optional drivers whose config changed.
++		var reload []string
++		if openfgaChanged {
++			reload = append(reload, auth.DriverOpenFGA)
++		}
++
++		if authorizationScriptletChanged {
++			reload = append(reload, auth.DriverScriptlet)
++		}
++
++		err := d.setupAuthorization(reload...)
++		if err != nil {
++			return err
++		}
++	}
++
++	// Only accept OIDC clients once their authorization is in place.
++	if oidcChanged {
++		d.oidcVerifier = oidcVerifier
++	}
++
+ 	return nil
+ }

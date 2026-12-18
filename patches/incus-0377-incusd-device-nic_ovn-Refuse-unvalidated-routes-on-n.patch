@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:40:04 -0500
+Subject: [PATCH] incusd/device/nic_ovn: Refuse unvalidated routes on networks
+ from other projects in restricted projects
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 1d2971ec63e4a819287ea5bc836812cebb34514a)
+---
+ internal/server/device/nic_ovn.go | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/device/nic_ovn.go b/internal/server/device/nic_ovn.go
+index 4dba8f01db..37ef656980 100644
+--- a/internal/server/device/nic_ovn.go
++++ b/internal/server/device/nic_ovn.go
+@@ -389,7 +389,7 @@ func (d *nicOVN) validateConfig(instConf instance.ConfigReader, partialValidatio
+ 	}
+ 
+ 	// The NIC's network may be a non-default project, so lookup project and get network's project name.
+-	networkProjectName, _, err := project.NetworkProjectForName(d.state.DB.Cluster, instConf.Project().Name, d.config["network"])
++	networkProjectName, instProject, err := project.NetworkProjectForName(d.state.DB.Cluster, instConf.Project().Name, d.config["network"])
+ 	if err != nil {
+ 		return fmt.Errorf("Failed loading network project name: %w", err)
+ 	}
+@@ -608,6 +608,20 @@ func (d *nicOVN) validateConfig(instConf instance.ConfigReader, partialValidatio
+ 		}
+ 	}
+ 
++	// Routes not validated against an uplink are reserved to projects owning the network (and its logical router).
++	if util.IsTrue(instProject.Config["restricted"]) && instProject.Name != networkProjectName {
++		routeKeys := []string{"ipv4.routes", "ipv6.routes"}
++		if d.network.UplinkName() == "none" {
++			routeKeys = append(routeKeys, "ipv4.routes.external", "ipv6.routes.external")
++		}
++
++		for _, k := range routeKeys {
++			if d.config[k] != "" {
++				return fmt.Errorf("Cannot use %q in a restricted project on a network from another project", k)
++			}
++		}
++	}
++
+ 	// Check Security ACLs exist.
+ 	if d.config["security.acls"] != "" {
+ 		err = acl.Exists(d.state, networkProjectName, util.SplitNTrimSpace(d.config["security.acls"], ",", -1, true)...)

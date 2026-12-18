@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:51:23 -0500
+Subject: [PATCH] incusd/instance_exec: Keep the environment out of the
+ operation metadata
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 1eaf7bc9192526590c981329e05ae02c76003ed1)
+---
+ cmd/incusd/instance_exec.go | 2 +-
+ doc/rest-api.yaml           | 6 ------
+ shared/api/operation.go     | 2 +-
+ 3 files changed, 2 insertions(+), 8 deletions(-)
+
+diff --git a/cmd/incusd/instance_exec.go b/cmd/incusd/instance_exec.go
+index cd8d749dc9..6fa6cf39b8 100644
+--- a/cmd/incusd/instance_exec.go
++++ b/cmd/incusd/instance_exec.go
+@@ -69,10 +69,10 @@ func (s *execWs) metadata() any {
+ 		}
+ 	}
+ 
++	// The environment isn't included as it may hold secrets.
+ 	return jmap.Map{
+ 		"fds":         fds,
+ 		"command":     s.req.Command,
+-		"environment": s.req.Environment,
+ 		"interactive": s.req.Interactive,
+ 	}
+ }
+diff --git a/doc/rest-api.yaml b/doc/rest-api.yaml
+index 0d70c8503c..1df926ab7f 100644
+--- a/doc/rest-api.yaml
++++ b/doc/rest-api.yaml
+@@ -4419,12 +4419,6 @@ definitions:
+                 example:
+                     command:
+                         - bash
+-                    environment:
+-                        HOME: /root
+-                        LANG: C.UTF-8
+-                        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+-                        TERM: xterm
+-                        USER: root
+                     fds:
+                         "0": da3046cf02c0116febf4ef3fe4eaecdf308e720c05e5a9c730ce1a6f15417f66
+                         "1": 05896879d8692607bd6e4a09475667da3b5f6714418ab0ee0e5720b4c57f754b
+diff --git a/shared/api/operation.go b/shared/api/operation.go
+index 66758d2e15..66cc964fc6 100644
+--- a/shared/api/operation.go
++++ b/shared/api/operation.go
+@@ -52,7 +52,7 @@ type Operation struct {
+ 	Resources map[string][]string `json:"resources" yaml:"resources"`
+ 
+ 	// Operation specific metadata
+-	// Example: {"command": ["bash"], "environment": {"HOME": "/root", "LANG": "C.UTF-8", "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "TERM": "xterm", "USER": "root"}, "fds": {"0": "da3046cf02c0116febf4ef3fe4eaecdf308e720c05e5a9c730ce1a6f15417f66", "1": "05896879d8692607bd6e4a09475667da3b5f6714418ab0ee0e5720b4c57f754b"}, "interactive": true}
++	// Example: {"command": ["bash"], "fds": {"0": "da3046cf02c0116febf4ef3fe4eaecdf308e720c05e5a9c730ce1a6f15417f66", "1": "05896879d8692607bd6e4a09475667da3b5f6714418ab0ee0e5720b4c57f754b"}, "interactive": true}
+ 	Metadata map[string]any `json:"metadata" yaml:"metadata"`
+ 
+ 	// Whether the operation can be canceled

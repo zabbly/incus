@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Mon, 14 Dec 2026 09:22:45 -0500
+Subject: [PATCH] incusd: Check access to profiles and volumes attached through
+ a backup import
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+---
+ cmd/incusd/instances_post.go | 54 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 53 insertions(+), 1 deletion(-)
+
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index e01d05c5f8..6a6a50342b 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -28,6 +28,7 @@ import (
+ 	"github.com/lxc/incus/v7/internal/server/instance/instancetype"
+ 	"github.com/lxc/incus/v7/internal/server/instance/operationlock"
+ 	"github.com/lxc/incus/v7/internal/server/lifecycle"
++	localMigration "github.com/lxc/incus/v7/internal/server/migration"
+ 	"github.com/lxc/incus/v7/internal/server/operations"
+ 	"github.com/lxc/incus/v7/internal/server/project"
+ 	"github.com/lxc/incus/v7/internal/server/request"
+@@ -1368,8 +1369,47 @@ func createFromBackup(s *state.State, r *http.Request, projectName string, data
+ 			return fmt.Errorf("Failed loading instance: %w", err)
+ 		}
+ 
++		// Only the dependent volumes created from the backup belong to the import.
++		importedVolumes := []localMigration.DependentVolumeArgs{}
++		for _, vol := range bInfo.Config.DependentVolumes {
++			importedVolumes = append(importedVolumes, localMigration.DependentVolumeArgs{Pool: vol.Pool.Name, Name: vol.Volume.Name})
++		}
++
++		// Access to the other attached volumes needs checking.
++		attachedDevices := func(devices map[string]map[string]string) map[string]map[string]string {
++			attached := map[string]map[string]string{}
++			for name, dev := range devices {
++				volName, _, _ := api.GetParentAndSnapshotName(dev["source"])
++				imported := slices.ContainsFunc(importedVolumes, func(vol localMigration.DependentVolumeArgs) bool {
++					return vol.Pool == dev["pool"] && vol.Name == volName
++				})
++
++				if !imported {
++					attached[name] = dev
++				}
++			}
++
++			return attached
++		}
++
+ 		// Clean up created instance if the post hook fails below.
+-		runReverter.Add(func() { _ = inst.Delete(true, true) })
++		runReverter.Add(func() {
++			_ = inst.Delete(true, false)
++
++			storageProjectName, err := project.StorageVolumeProject(s.DB.Cluster, bInfo.Project, db.StoragePoolVolumeTypeCustom)
++			if err != nil {
++				return
++			}
++
++			for _, vol := range importedVolumes {
++				diskPool, err := storagePools.LoadByName(s, vol.Pool)
++				if err != nil {
++					continue
++				}
++
++				_ = diskPool.DeleteCustomVolume(storageProjectName, vol.Name, nil)
++			}
++		})
+ 
+ 		// Run a late project restriction check on the instance.
+ 		instState, _, err := inst.Render()
+@@ -1382,6 +1422,13 @@ func createFromBackup(s *state.State, r *http.Request, projectName string, data
+ 			return fmt.Errorf("Unexpected instance state type %T", instStateAPI)
+ 		}
+ 
++		// The profiles and devices come from the backup, check access to them.
++		authReq := r.Clone(context.WithoutCancel(r.Context()))
++		err = checkAttachedAccess(s, authReq, projectName, instStateAPI.Profiles, nil, attachedDevices(instStateAPI.Devices), nil)
++		if err != nil {
++			return err
++		}
++
+ 		err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 			req = api.InstancesPost{
+ 				InstancePut: instStateAPI.Writable(),
+@@ -1427,6 +1474,11 @@ func createFromBackup(s *state.State, r *http.Request, projectName string, data
+ 				return fmt.Errorf("Unexpected snapshot type %T", snapStateAPI)
+ 			}
+ 
++			err = checkAttachedAccess(s, authReq, projectName, snapStateAPI.Profiles, nil, attachedDevices(snapStateAPI.Devices), nil)
++			if err != nil {
++				return err
++			}
++
+ 			err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 				req = api.InstancesPost{
+ 					InstancePut: api.InstancePut{

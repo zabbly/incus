@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:57:42 -0500
+Subject: [PATCH] incusd/instance/qemu: Limit the number and granularity of
+ dirty bitmaps
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit cc92b205b9de1236d236baf4c09d32106cb68397)
+---
+ .../server/instance/drivers/driver_qemu.go    | 42 ++++++++++++++++++-
+ internal/server/instance/drivers/util_test.go | 16 +++++++
+ 2 files changed, 57 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 7b7856b2a7..1eabc21078 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -64,6 +64,7 @@ import (
+ 	"github.com/lxc/incus/v7/internal/server/instance/instancetype"
+ 	"github.com/lxc/incus/v7/internal/server/instance/operationlock"
+ 	"github.com/lxc/incus/v7/internal/server/lifecycle"
++	"github.com/lxc/incus/v7/internal/server/locking"
+ 	"github.com/lxc/incus/v7/internal/server/metrics"
+ 	localMigration "github.com/lxc/incus/v7/internal/server/migration"
+ 	"github.com/lxc/incus/v7/internal/server/mirror"
+@@ -117,6 +118,12 @@ const qemuBlockDevIDPrefix = "incus_"
+ // qemuAgentMaxResponseSize bounds the replies read from the agent, which the guest controls.
+ const qemuAgentMaxResponseSize = 16 * 1024 * 1024
+ 
++// qemuBitmapMaxPerDisk is the maximum number of dirty bitmaps on a disk, QEMU keeps each of them in host memory.
++const qemuBitmapMaxPerDisk = 16
++
++// qemuBitmapMinGranularity is the smallest dirty bitmap granularity in bytes, also the smallest QEMU picks by default.
++const qemuBitmapMinGranularity = 4096
++
+ // qemuMountTagMaxLength defines the maximum number of characters allowed for the mount tag added to the QEMU configuration.
+ const qemuMountTagMaxLength = 30
+ 
+@@ -13627,8 +13634,29 @@ func (d *qemu) ConnectNBDAllDisks(reuse bool) (net.Conn, func(), error) {
+ 	return nbdConn, d.releaseNBDSession, nil
+ }
+ 
++// qemuBitmapCheckLimits checks that a new dirty bitmap keeps a disk within the memory QEMU may spend on bitmaps.
++func qemuBitmapCheckLimits(devName string, granularity int, existing int) error {
++	if granularity > 0 && granularity < qemuBitmapMinGranularity {
++		return api.StatusErrorf(http.StatusBadRequest, "Bitmap granularity must be at least %d bytes", qemuBitmapMinGranularity)
++	}
++
++	if existing >= qemuBitmapMaxPerDisk {
++		return api.StatusErrorf(http.StatusBadRequest, "Too many bitmaps on disk %q (limit is %d)", devName, qemuBitmapMaxPerDisk)
++	}
++
++	return nil
++}
++
+ // CreateBitmap creates a dirty bitmap.
+ func (d *qemu) CreateBitmap(deviceNames []string, data api.StorageVolumeBitmapsPost) error {
++	// Lock to keep concurrent requests from going past the per-disk limit.
++	unlock, err := locking.Lock(context.TODO(), fmt.Sprintf("instance_bitmaps_%d", d.id))
++	if err != nil {
++		return err
++	}
++
++	defer unlock()
++
+ 	monitor, err := d.qmpConnect()
+ 	if err != nil {
+ 		return err
+@@ -13644,7 +13672,19 @@ func (d *qemu) CreateBitmap(deviceNames []string, data api.StorageVolumeBitmapsP
+ 			return fmt.Errorf("Failed fetching disk chain: %w", err)
+ 		}
+ 
+-		blockNames = append(blockNames, blockDevs[len(blockDevs)-1])
++		blockName := blockDevs[len(blockDevs)-1]
++
++		bitmaps, err := monitor.BlockNodeDirtyBitmaps(blockName)
++		if err != nil {
++			return fmt.Errorf("Failed fetching bitmaps for %q: %w", devName, err)
++		}
++
++		err = qemuBitmapCheckLimits(devName, data.Granularity, len(bitmaps))
++		if err != nil {
++			return err
++		}
++
++		blockNames = append(blockNames, blockName)
+ 	}
+ 
+ 	err = monitor.AddDirtyBitmap(blockNames, data.Name, data.Granularity, data.Persistent, data.Disabled)
+diff --git a/internal/server/instance/drivers/util_test.go b/internal/server/instance/drivers/util_test.go
+index ef5984fc88..5ebefc5112 100644
+--- a/internal/server/instance/drivers/util_test.go
++++ b/internal/server/instance/drivers/util_test.go
+@@ -79,3 +79,19 @@ func TestExtractTrailingNumber(t *testing.T) {
+ 		t.Errorf("unexpected error message: got %q, want %q", err.Error(), expectedErr)
+ 	}
+ }
++
++// Test qemuBitmapCheckLimits.
++func TestQemuBitmapCheckLimits(t *testing.T) {
++	// QEMU's default granularity and anything from the minimum up are accepted.
++	require.NoError(t, qemuBitmapCheckLimits("root", 0, 0))
++	require.NoError(t, qemuBitmapCheckLimits("root", qemuBitmapMinGranularity, 0))
++	require.NoError(t, qemuBitmapCheckLimits("root", 65536, qemuBitmapMaxPerDisk-1))
++
++	// Finer bitmaps are refused, QEMU would accept them down to 512 bytes.
++	require.Error(t, qemuBitmapCheckLimits("root", 512, 0))
++	require.Error(t, qemuBitmapCheckLimits("root", qemuBitmapMinGranularity/2, 0))
++
++	// A full disk takes no more bitmaps.
++	require.Error(t, qemuBitmapCheckLimits("root", 0, qemuBitmapMaxPerDisk))
++	require.Error(t, qemuBitmapCheckLimits("root", 65536, qemuBitmapMaxPerDisk+1))
++}

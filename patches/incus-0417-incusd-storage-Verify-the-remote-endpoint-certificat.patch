@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:44:48 -0500
+Subject: [PATCH] incusd/storage: Verify the remote endpoint certificate on
+ bucket export and import
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 7ea79010afa56268cd5f2c281ff91fa44b9620fc)
+---
+ internal/server/storage/backend.go            | 30 ++++++++++++++-----
+ .../server/storage/s3/transfer_manager.go     | 23 +++++++++-----
+ 2 files changed, 37 insertions(+), 16 deletions(-)
+
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index a92fd235b8..bad40785b6 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -5597,13 +5597,27 @@ func (b *backend) GetBucketURL(bucketName string) *url.URL {
+ }
+ 
+ // bucketServerCert returns the certificate to pin for the local storage buckets
+-// endpoint. It returns nil for remote drivers whose certificate isn't known.
+-func (b *backend) bucketServerCert() (*x509.Certificate, error) {
++// endpoint or, for remote drivers, the CAs to verify their endpoint against.
++func (b *backend) bucketServerCert() (*x509.Certificate, *x509.CertPool, error) {
+ 	if b.Driver().Info().Remote {
+-		return nil, nil
++		certs := b.driver.Config()["cephobject.radosgw.endpoint_cert"]
++		if certs == "" {
++			return nil, nil, nil
++		}
++
++		rootCAs := x509.NewCertPool()
++
++		ok := rootCAs.AppendCertsFromPEM([]byte(certs))
++		if !ok {
++			return nil, nil, errors.New("Failed adding S3 endpoint certificates")
++		}
++
++		return nil, rootCAs, nil
+ 	}
+ 
+-	return b.state.Endpoints.NetworkCert().PublicKeyX509()
++	serverCert, err := b.state.Endpoints.NetworkCert().PublicKeyX509()
++
++	return serverCert, nil, err
+ }
+ 
+ // lockCustomVolume takes the operation lock held while a custom volume's content is put in place,
+@@ -8817,12 +8831,12 @@ func (b *backend) BackupBucket(projectName string, bucketName string, tarWriter
+ 		return errors.New("The server is lacking a storage buckets listener address")
+ 	}
+ 
+-	serverCert, err := b.bucketServerCert()
++	serverCert, rootCAs, err := b.bucketServerCert()
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	transferManager := s3.NewTransferManager(bucketURL, backupKey.AccessKey, backupKey.SecretKey, serverCert)
++	transferManager := s3.NewTransferManager(bucketURL, backupKey.AccessKey, backupKey.SecretKey, serverCert, rootCAs)
+ 
+ 	err = transferManager.DownloadAllFiles(bucket.Name, tarWriter)
+ 	if err != nil {
+@@ -8895,12 +8909,12 @@ func (b *backend) CreateBucketFromBackup(srcBackup backup.Info, srcData io.ReadS
+ 		return errors.New("The server is lacking a storage buckets listener address")
+ 	}
+ 
+-	serverCert, err := b.bucketServerCert()
++	serverCert, rootCAs, err := b.bucketServerCert()
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	transferManager := s3.NewTransferManager(bucketURL, backupKey.AccessKey, backupKey.SecretKey, serverCert)
++	transferManager := s3.NewTransferManager(bucketURL, backupKey.AccessKey, backupKey.SecretKey, serverCert, rootCAs)
+ 	err = transferManager.UploadAllFiles(srcBackup.Name, srcData)
+ 	if err != nil {
+ 		return err
+diff --git a/internal/server/storage/s3/transfer_manager.go b/internal/server/storage/s3/transfer_manager.go
+index 697d846bc1..b63d2cb4fc 100644
+--- a/internal/server/storage/s3/transfer_manager.go
++++ b/internal/server/storage/s3/transfer_manager.go
+@@ -34,18 +34,22 @@ type TransferManager struct {
+ 	secretKey string
+ 
+ 	// serverCert is the certificate expected from the S3 endpoint.
+-	// When set, it's pinned during the TLS handshake, otherwise verification is skipped.
++	// When set, it's pinned during the TLS handshake, otherwise the endpoint is verified against rootCAs.
+ 	serverCert *x509.Certificate
++
++	// rootCAs is the set of CAs trusted for the S3 endpoint (system CAs when unset).
++	rootCAs *x509.CertPool
+ }
+ 
+ // NewTransferManager instantiates a new TransferManager struct.
+-// When serverCert is set, the endpoint's certificate is pinned against it.
+-func NewTransferManager(s3URL *url.URL, accessKey string, secretKey string, serverCert *x509.Certificate) TransferManager {
++// When serverCert is set, the endpoint's certificate is pinned against it, otherwise it's verified against rootCAs.
++func NewTransferManager(s3URL *url.URL, accessKey string, secretKey string, serverCert *x509.Certificate, rootCAs *x509.CertPool) TransferManager {
+ 	return TransferManager{
+ 		s3URL:      s3URL,
+ 		accessKey:  accessKey,
+ 		secretKey:  secretKey,
+ 		serverCert: serverCert,
++		rootCAs:    rootCAs,
+ 	}
+ }
+ 
+@@ -188,7 +192,7 @@ func (t TransferManager) UploadAllFiles(bucketName string, srcData io.ReadSeeker
+ func (t TransferManager) getS3Client() (*s3.Client, error) {
+ 	httpClient := &http.Client{}
+ 	if t.isSecureEndpoint() {
+-		httpClient.Transport = getTransport(t.serverCert)
++		httpClient.Transport = getTransport(t.serverCert, t.rootCAs)
+ 	}
+ 
+ 	cfg := aws.Config{
+@@ -223,15 +227,18 @@ func (t TransferManager) isSecureEndpoint() bool {
+ 	return t.s3URL.Scheme == "https"
+ }
+ 
+-func getTransport(serverCert *x509.Certificate) *http.Transport {
++func getTransport(serverCert *x509.Certificate, rootCAs *x509.CertPool) *http.Transport {
+ 	// Get a basic TLS configuration.
+ 	tlsConfig := localtls.InitTLSConfig()
+ 
+-	// The endpoint uses a self-signed certificate with no usable server name, so the
+-	// default chain validation is disabled and the certificate is pinned instead when known.
+-	tlsConfig.InsecureSkipVerify = true
++	// Remote endpoints go through the default chain and server name validation.
++	tlsConfig.RootCAs = rootCAs
+ 
+ 	if serverCert != nil {
++		// Our own endpoint uses a self-signed certificate with no usable server name, so the
++		// default chain validation is disabled and the certificate is pinned instead.
++		tlsConfig.InsecureSkipVerify = true
++
+ 		tlsConfig.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+ 			if len(rawCerts) < 1 {
+ 				return errors.New("Missing server certificate")

@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Wed, 2 Dec 2026 12:01:09 -0500
+Subject: [PATCH] incusd/instances: Add discarding dirty bitmaps as a repair
+ action
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit a981b38f406e1b8a03ad91ed615a78bdaf24f511)
+---
+ cmd/incus/low_level.go                        |  3 +-
+ cmd/incusd/instance_debug.go                  | 39 ++++++++++++++++++-
+ doc/api-extensions.md                         |  6 +++
+ .../server/instance/drivers/driver_qemu.go    | 17 +++++++-
+ .../server/instance/instance_interface.go     |  1 +
+ internal/version/api.go                       |  1 +
+ 6 files changed, 63 insertions(+), 4 deletions(-)
+
+diff --git a/cmd/incus/low_level.go b/cmd/incus/low_level.go
+index d24ac6f816..eb33fc7cc9 100644
+--- a/cmd/incus/low_level.go
++++ b/cmd/incus/low_level.go
+@@ -162,6 +162,7 @@ func (c *cmdLowLevelRepair) command() *cobra.Command {
+ 		`Run a low-level repair action on an instance.
+ 
+ Supported actions:
++  discard-bitmaps          Discard the dirty bitmaps of a stopped virtual machine, making its next incremental backup a full one
+   rebuild-config-volume    Rebuild the config volume of a stopped QCOW2 backed virtual machine
+   rebuild-nvram            Rebuild the virtual machine's UEFI NVRAM`,
+ 	))
+@@ -174,7 +175,7 @@ Supported actions:
+ 		}
+ 
+ 		if len(args) == 1 {
+-			return []string{"rebuild-config-volume", "rebuild-nvram"}, cobra.ShellCompDirectiveNoFileComp
++			return []string{"discard-bitmaps", "rebuild-config-volume", "rebuild-nvram"}, cobra.ShellCompDirectiveNoFileComp
+ 		}
+ 
+ 		return nil, cobra.ShellCompDirectiveNoFileComp
+diff --git a/cmd/incusd/instance_debug.go b/cmd/incusd/instance_debug.go
+index 5735fb8125..971643ca2f 100644
+--- a/cmd/incusd/instance_debug.go
++++ b/cmd/incusd/instance_debug.go
+@@ -11,6 +11,7 @@ import (
+ 	internalInstance "github.com/lxc/incus/v7/internal/instance"
+ 	"github.com/lxc/incus/v7/internal/server/instance"
+ 	"github.com/lxc/incus/v7/internal/server/instance/instancetype"
++	"github.com/lxc/incus/v7/internal/server/instance/operationlock"
+ 	"github.com/lxc/incus/v7/internal/server/operations"
+ 	"github.com/lxc/incus/v7/internal/server/project"
+ 	"github.com/lxc/incus/v7/internal/server/request"
+@@ -216,7 +217,7 @@ func instanceDebugRepairPost(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Validate the repair action.
+-	if !slices.Contains([]string{"rebuild-config-volume", "rebuild-nvram"}, req.Action) {
++	if !slices.Contains([]string{"discard-bitmaps", "rebuild-config-volume", "rebuild-nvram"}, req.Action) {
+ 		return response.BadRequest(fmt.Errorf("Invalid repair action %q", req.Action))
+ 	}
+ 
+@@ -228,6 +229,12 @@ func instanceDebugRepairPost(d *Daemon, r *http.Request) response.Response {
+ 
+ 	// Running the action.
+ 	switch req.Action {
++	case "discard-bitmaps":
++		err := instanceDebugRepairDiscardBitmaps(inst)
++		if err != nil {
++			return response.SmartError(err)
++		}
++
+ 	case "rebuild-config-volume":
+ 		err := instanceDebugRepairRebuildConfigVolume(s, inst)
+ 		if err != nil {
+@@ -241,6 +248,36 @@ func instanceDebugRepairPost(d *Daemon, r *http.Request) response.Response {
+ 	return response.EmptySyncResponse
+ }
+ 
++// instanceDebugRepairDiscardBitmaps drops the dirty bitmaps of a stopped VM, its next backup is a full one.
++func instanceDebugRepairDiscardBitmaps(inst instance.Instance) error {
++	if inst.Type() != instancetype.VM {
++		return api.StatusErrorf(http.StatusBadRequest, "Dirty bitmaps can only be discarded on virtual machines")
++	}
++
++	v, ok := inst.(instance.VM)
++	if !ok {
++		return errors.New("Failed to cast inst to VM")
++	}
++
++	// Keep the instance from starting in the meantime.
++	op, err := operationlock.Create(inst.Project().Name, inst.Name(), nil, operationlock.ActionUpdate, false, false)
++	if err != nil {
++		return api.StatusErrorf(http.StatusConflict, "Instance is busy: %v", err)
++	}
++
++	if inst.IsRunning() {
++		err = api.StatusErrorf(http.StatusBadRequest, "Dirty bitmaps can only be discarded on stopped virtual machines")
++		op.Done(err)
++
++		return err
++	}
++
++	err = v.DiscardBitmaps()
++	op.Done(err)
++
++	return err
++}
++
+ func instanceDebugRepairRebuildNVRAM(s *state.State, inst instance.Instance) response.Response {
+ 	// Initial validatoin.
+ 	if inst.Type() != instancetype.VM {
+diff --git a/doc/api-extensions.md b/doc/api-extensions.md
+index 7bd866e807..872dcdc4c4 100644
+--- a/doc/api-extensions.md
++++ b/doc/api-extensions.md
+@@ -3509,3 +3509,9 @@ the container is copied into the volume the first time the volume is used, if it
+ This adds `/internal/debug/pprof/` to the API, serving the same `pprof`
+ profiles as the `core.debug_address` listener but over the regular
+ listeners, restricted to trusted clients with server administration rights.
++
++## `instances_debug_repair_discard_bitmaps`
++
++Adds `discard-bitmaps` as an instance repair action (`POST /1.0/instances/{name}/debug/repair`).
++It discards the dirty bitmaps saved for the disks of a stopped virtual machine, for use when they keep it from starting.
++The incremental backup state is lost, so the next backup of the instance has to be a full one.
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 4f6596563d..bc5609f6c8 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -5585,12 +5585,12 @@ func (d *qemu) ensureMetadataImage(rawPath string, devName string, qcow2 bool) (
+ 		}
+ 
+ 		if imgInfo.Format != storageDrivers.BlockVolumeTypeQcow2 {
+-			return "", "", fmt.Errorf("Existing metadata image %q is not qcow2", qcow2Path)
++			return "", "", fmt.Errorf("Existing metadata image %q is not qcow2 (the %q repair action discards it)", qcow2Path, "discard-bitmaps")
+ 		}
+ 
+ 		// A metadata image never has a backing file, refuse one that names any.
+ 		if imgInfo.BackingFilename != "" {
+-			return "", "", fmt.Errorf("Existing metadata image %q has a backing file", qcow2Path)
++			return "", "", fmt.Errorf("Existing metadata image %q has a backing file (the %q repair action discards it)", qcow2Path, "discard-bitmaps")
+ 		}
+ 
+ 		// QEMU loads every bitmap in memory, refuse more or finer ones than it would have been asked for.
+@@ -14259,3 +14259,16 @@ func (d *qemu) ResetNVRAM() error {
+ 	defer logger.WarnOnError(d.unmount, "Failed to unmount instance")
+ 	return d.setupNvram()
+ }
++
++// DiscardBitmaps removes the metadata images of a stopped instance along with the dirty bitmaps they hold.
++func (d *qemu) DiscardBitmaps() error {
++	// Mount the instance's config volume.
++	_, err := d.mount()
++	if err != nil {
++		return err
++	}
++
++	defer logger.WarnOnError(d.unmount, "Failed to unmount instance")
++
++	return os.RemoveAll(d.imageMetadataDir())
++}
+diff --git a/internal/server/instance/instance_interface.go b/internal/server/instance/instance_interface.go
+index 200ebee35e..b499df3876 100644
+--- a/internal/server/instance/instance_interface.go
++++ b/internal/server/instance/instance_interface.go
+@@ -232,6 +232,7 @@ type VM interface {
+ 	GetNVRAM() (*uefi.Store, error)
+ 	SetNVRAM(store *uefi.Store) error
+ 	ResetNVRAM() error
++	DiscardBitmaps() error
+ }
+ 
+ // CriuMigrationArgs arguments for CRIU migration.
+diff --git a/internal/version/api.go b/internal/version/api.go
+index f94fadcbd2..8ca439eade 100644
+--- a/internal/version/api.go
++++ b/internal/version/api.go
+@@ -583,6 +583,7 @@ var APIExtensions = []string{
+ 	"network_ovn_parent",
+ 	"disk_initial_copy",
+ 	"internal_debug_pprof",
++	"instances_debug_repair_discard_bitmaps",
+ }
+ 
+ // APIExtensionsCount returns the number of available API extensions.

@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Wed, 2 Dec 2026 11:53:13 -0500
+Subject: [PATCH] incusd/db: Report an expired transaction deadline as such
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit ab746dc49b94db0952259c48765ec82e431199a0)
+---
+ internal/server/db/query/transaction.go      | 21 +++++++++++++++--
+ internal/server/db/query/transaction_test.go | 24 ++++++++++++++++++++
+ 2 files changed, 43 insertions(+), 2 deletions(-)
+
+diff --git a/internal/server/db/query/transaction.go b/internal/server/db/query/transaction.go
+index e40e963aec..47dc577993 100644
+--- a/internal/server/db/query/transaction.go
++++ b/internal/server/db/query/transaction.go
+@@ -3,6 +3,7 @@ package query
+ import (
+ 	"context"
+ 	"database/sql"
++	"database/sql/driver"
+ 	"errors"
+ 	"fmt"
+ 	"strings"
+@@ -29,7 +30,7 @@ func Transaction(ctx context.Context, db *sql.DB, f func(context.Context, *sql.T
+ 
+ 	err = f(ctx, tx)
+ 	if err != nil {
+-		return rollback(tx, err)
++		return rollback(tx, interrupted(ctx, err))
+ 	}
+ 
+ 	err = tx.Commit()
+@@ -43,7 +44,23 @@ func Transaction(ctx context.Context, db *sql.DB, f func(context.Context, *sql.T
+ 		err = nil // Ignore duplicate commits/rollbacks
+ 	}
+ 
+-	return err
++	return interrupted(ctx, err)
++}
++
++// interrupted returns the error of the transaction's context in place of the connection error it caused.
++// The driver reports a statement cut short by the deadline as a bad connection, which would get retried.
++func interrupted(ctx context.Context, err error) error {
++	ctxErr := ctx.Err()
++	if err == nil || ctxErr == nil || errors.Is(err, ctxErr) {
++		return err
++	}
++
++	// A connection lost ahead of the deadline has no context error and stays retriable.
++	if !errors.Is(err, driver.ErrBadConn) && !strings.Contains(err.Error(), "bad connection") {
++		return err
++	}
++
++	return fmt.Errorf("Transaction interrupted: %w", ctxErr)
+ }
+ 
+ // Rollback a transaction after the given error occurred. If the rollback
+diff --git a/internal/server/db/query/transaction_test.go b/internal/server/db/query/transaction_test.go
+index 8b3ed06148..0e8bf7965f 100644
+--- a/internal/server/db/query/transaction_test.go
++++ b/internal/server/db/query/transaction_test.go
+@@ -3,7 +3,9 @@ package query_test
+ import (
+ 	"context"
+ 	"database/sql"
++	"database/sql/driver"
+ 	"errors"
++	"fmt"
+ 	"path/filepath"
+ 	"testing"
+ 	"time"
+@@ -79,3 +81,25 @@ func newDB(t *testing.T) *sql.DB {
+ 	assert.NoError(t, err)
+ 	return db
+ }
++
++// A connection error caused by the transaction's deadline is reported as the deadline and isn't retriable.
++func TestTransaction_DeadlineExceeded(t *testing.T) {
++	db := newDB(t)
++
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
++	defer cancel()
++
++	err := query.Transaction(ctx, db, func(ctx context.Context, tx *sql.Tx) error {
++		<-ctx.Done()
++		return fmt.Errorf("Insert failed: %w", driver.ErrBadConn)
++	})
++	assert.ErrorIs(t, err, context.DeadlineExceeded)
++	assert.False(t, query.IsRetriableError(err))
++
++	// A connection lost ahead of the deadline stays retriable.
++	err = query.Transaction(context.Background(), db, func(ctx context.Context, tx *sql.Tx) error {
++		return fmt.Errorf("Insert failed: %w", driver.ErrBadConn)
++	})
++	assert.ErrorIs(t, err, driver.ErrBadConn)
++	assert.True(t, query.IsRetriableError(err))
++}

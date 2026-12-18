@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:35:24 -0500
+Subject: [PATCH] incusd/forksyscall: Attach to the PID namespace first in FUSE
+ mount emulation
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit a2a034526b75722352a480b2c859e1f459040fbf)
+---
+ cmd/incusd/main_forksyscall.go | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/cmd/incusd/main_forksyscall.go b/cmd/incusd/main_forksyscall.go
+index bce8ab8534..2eeccf9806 100644
+--- a/cmd/incusd/main_forksyscall.go
++++ b/cmd/incusd/main_forksyscall.go
+@@ -520,12 +520,13 @@ static void mount_emulate(void)
+ 		_exit(EXIT_FAILURE);
+ 
+ 	if (use_fuse) {
+-		attach_userns_fd(ns_fd);
+-
+ 		// Attach to pid namespace so that if we spawn a fuse daemon
+ 		// it'll belong to the correct pid namespace and dies with the
+-		// container.
+-		change_namespaces(pidfd, ns_fd, CLONE_NEWPID);
++		// container. Must come first, a nested user namespace doesn't own it.
++		if (!change_namespaces(pidfd, ns_fd, CLONE_NEWPID))
++			_exit(EXIT_FAILURE);
++
++		attach_userns_fd(ns_fd);
+ 	} else {
+ 		// The mount is done from our own user namespace, so check the caller.
+ 		fd_userns_caller = caller_userns(ns_fd);

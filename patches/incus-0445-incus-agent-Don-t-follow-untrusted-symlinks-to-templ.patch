@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:27:23 -0500
+Subject: [PATCH] incus-agent: Don't follow untrusted symlinks to template
+ targets
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 257aff91415619b040848bcd52514a746d6584c2)
+---
+ cmd/incus-agent/templates.go  | 42 +++++++++++++++++++++++++++--------
+ internal/util/trusted_path.go |  5 ++++-
+ 2 files changed, 37 insertions(+), 10 deletions(-)
+
+diff --git a/cmd/incus-agent/templates.go b/cmd/incus-agent/templates.go
+index 734faaacba..9fa68a3ec8 100644
+--- a/cmd/incus-agent/templates.go
++++ b/cmd/incus-agent/templates.go
+@@ -1,6 +1,7 @@
+ package main
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 	"io/fs"
+ 	"os"
+@@ -9,6 +10,7 @@ import (
+ 
+ 	"go.yaml.in/yaml/v4"
+ 
++	internalUtil "github.com/lxc/incus/v7/internal/util"
+ 	"github.com/lxc/incus/v7/shared/api"
+ 	"github.com/lxc/incus/v7/shared/logger"
+ 	"github.com/lxc/incus/v7/shared/util"
+@@ -46,14 +48,42 @@ func templatesApply(path string) ([]string, error) {
+ 				return nil
+ 			}
+ 
++			// Open the target directory without trusting what unprivileged users control.
++			volume := filepath.VolumeName(tplPath)
++
++			root, err := os.OpenRoot(volume + string(filepath.Separator))
++			if err != nil {
++				return err
++			}
++
++			defer logger.WarnOnError(root.Close, "Failed to close root directory")
++
++			dir, name, err := internalUtil.OpenTrustedParent(root, tplPath[len(volume):], 0, 0)
++			if errors.Is(err, internalUtil.ErrUntrustedPath) || errors.Is(err, internalUtil.ErrPathEscapes) {
++				logger.Warn("Skipping template", logger.Ctx{"path": tplPath, "err": err})
++				return nil
++			}
++
++			if err != nil {
++				return fmt.Errorf("Failed to open template directory: %w", err)
++			}
++
++			defer logger.WarnOnError(dir.Close, "Failed to close template directory")
++
++			// Check whether the target file already exists.
++			_, err = dir.Lstat(name)
++			if err != nil && !errors.Is(err, fs.ErrNotExist) {
++				return fmt.Errorf("Failed to check template file: %w", err)
++			}
++
+ 			var w *os.File
+-			if util.PathExists(tplPath) {
++			if err == nil {
+ 				if tpl.CreateOnly {
+ 					return nil
+ 				}
+ 
+ 				// Open the existing file.
+-				w, err = os.Create(tplPath)
++				w, err = dir.OpenFile(name, os.O_WRONLY|os.O_TRUNC, 0)
+ 				if err != nil {
+ 					return fmt.Errorf("Failed to create template file: %w", err)
+ 				}
+@@ -95,14 +125,8 @@ func templatesApply(path string) ([]string, error) {
+ 					fileMode = os.FileMode(mode) & os.ModePerm
+ 				}
+ 
+-				// Create the directories leading to the file.
+-				err := os.MkdirAll(filepath.Dir(tplPath), 0o755)
+-				if err != nil {
+-					return err
+-				}
+-
+ 				// Create the file itself.
+-				w, err = os.Create(tplPath)
++				w, err = dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+ 				if err != nil {
+ 					return err
+ 				}
+diff --git a/internal/util/trusted_path.go b/internal/util/trusted_path.go
+index 5ecb84e6ea..1f31ca1e0b 100644
+--- a/internal/util/trusted_path.go
++++ b/internal/util/trusted_path.go
+@@ -15,6 +15,9 @@ import (
+ // ErrUntrustedPath is returned when a path can't be resolved without trusting unprivileged users.
+ var ErrUntrustedPath = errors.New("Untrusted path")
+ 
++// ErrPathEscapes is returned when a path leads above the root it is resolved from.
++var ErrPathEscapes = errors.New("path escapes from parent")
++
+ // trustedDir is a directory opened during a trusted path walk.
+ type trustedDir struct {
+ 	dir     *os.Root
+@@ -77,7 +80,7 @@ func openTrusted(root *os.Root, path string, uid int, gid int, file bool) (*os.R
+ 
+ 		if name == ".." {
+ 			if len(dirs) == 1 {
+-				return nil, "", fmt.Errorf("%w: path escapes from parent", ErrUntrustedPath)
++				return nil, "", ErrPathEscapes
+ 			}
+ 
+ 			pop(len(dirs) - 1)

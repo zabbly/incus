@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:53:01 -0500
+Subject: [PATCH] incusd/netutils: Only resolve peer interfaces that are in the
+ host namespace
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 12ea623f3561fb57f05389a51c43c99b0b8c6c5c)
+---
+ internal/netutils/netns_getifaddrs.c   | 11 +++++++++++
+ internal/netutils/network_linux_cgo.go | 16 +++++++++++++++-
+ 2 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/internal/netutils/netns_getifaddrs.c b/internal/netutils/netns_getifaddrs.c
+index 9f1fd9b995..68579e8b66 100644
+--- a/internal/netutils/netns_getifaddrs.c
++++ b/internal/netutils/netns_getifaddrs.c
+@@ -35,6 +35,9 @@ struct netns_ifaddrs {
+ 	// This field is not present struct ifaddrs
+ 	int ifa_ifindex_peer;
+ 
++	// This field is not present struct ifaddrs
++	__s32 ifa_netnsid_peer;
++
+ 	unsigned ifa_flags;
+ 
+ 	// This field is not present struct ifaddrs
+@@ -213,6 +216,9 @@ static int nl_msg_to_ifaddr(void *pctx, bool *netnsid_aware, struct nlmsghdr *h)
+ 
+ 	ctx->count++;
+ 
++	// Without IFLA_LINK_NETNSID, the peer is in the same namespace as the interface.
++	ifs->ifa.ifa_netnsid_peer = -1;
++
+ 	if (h->nlmsg_type == RTM_NEWLINK) {
+ 		ifs->index = ifi->ifi_index;
+ 		ifs->ifa.ifa_ifindex = ifi->ifi_index;
+@@ -256,6 +262,11 @@ static int nl_msg_to_ifaddr(void *pctx, bool *netnsid_aware, struct nlmsghdr *h)
+ 						__RTA_DATA(rta),
+ 						__RTA_DATALEN(rta));
+ 				break;
++			case IFLA_LINK_NETNSID:
++				if (__RTA_DATALEN(rta) == sizeof(__s32))
++					memcpy(&ifs->ifa.ifa_netnsid_peer,
++					       __RTA_DATA(rta), sizeof(__s32));
++				break;
+ 			}
+ 		}
+ 
+diff --git a/internal/netutils/network_linux_cgo.go b/internal/netutils/network_linux_cgo.go
+index e0e2cc2857..e8778752e1 100644
+--- a/internal/netutils/network_linux_cgo.go
++++ b/internal/netutils/network_linux_cgo.go
+@@ -96,6 +96,19 @@ func NetnsGetifaddrs(initPID int32, hostInterfaces []net.Interface) (map[string]
+ 		return nil, errors.New("Netlink requests are not fully network namespace id aware")
+ 	}
+ 
++	// Get the id of our own namespace (assigned by the kernel during the dump if a link refers to it).
++	hostNetnsID := C.__s32(-1)
++	if initPID > 0 {
++		f, err := os.Open("/proc/thread-self/ns/net")
++		if err != nil {
++			return nil, err
++		}
++
++		defer logger.WarnOnError(f.Close, "Failed to close file")
++
++		hostNetnsID = C.netns_get_nsid(C.__s32(f.Fd()))
++	}
++
+ 	// We're using the interface name as key here but we should really
+ 	// switch to the ifindex at some point to handle ip aliasing correctly.
+ 	networks := map[string]api.InstanceStateNetwork{}
+@@ -134,7 +147,8 @@ func NetnsGetifaddrs(initPID int32, hostInterfaces []net.Interface) (map[string]
+ 		addNetwork.Type = netType
+ 		addNetwork.Mtu = int(addr.ifa_mtu)
+ 
+-		if initPID != 0 && int(addr.ifa_ifindex_peer) > 0 {
++		// The peer index is only valid on the host if the kernel reports the peer as being in our namespace.
++		if hostNetnsID >= 0 && addr.ifa_netnsid_peer == hostNetnsID && int(addr.ifa_ifindex_peer) > 0 {
+ 			for _, hostInterface := range hostInterfaces {
+ 				if hostInterface.Index == int(addr.ifa_ifindex_peer) {
+ 					addNetwork.HostName = hostInterface.Name

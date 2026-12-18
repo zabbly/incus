@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:00:50 -0500
+Subject: [PATCH] incusd/storage: Record custom volume changes before notifying
+ instances
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit f7a0eacd16d61e80feeb0b3d26afee7a10c832c9)
+---
+ internal/server/storage/backend.go | 20 ++++++++++----------
+ 1 file changed, 10 insertions(+), 10 deletions(-)
+
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index 2001665b01..bc9cd0ed2c 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -6558,6 +6558,16 @@ func (b *backend) UpdateCustomVolume(projectName string, volName string, newDesc
+ 		delete(newConfig, "volatile.idmap.next")
+ 	}
+ 
++	// Update the database before notifying the instances, as the storage has already been changed.
++	if len(changedConfig) != 0 || newDesc != curVol.Description {
++		err = b.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
++			return tx.UpdateStoragePoolVolume(ctx, projectName, volName, db.StoragePoolVolumeTypeCustom, b.ID(), newDesc, newConfig)
++		})
++		if err != nil {
++			return err
++		}
++	}
++
+ 	// Notify instances of disk size changes as needed.
+ 	newSize, ok := changedConfig["size"]
+ 	if ok && newSize != "" && contentType == drivers.ContentTypeBlock {
+@@ -6632,16 +6642,6 @@ func (b *backend) UpdateCustomVolume(projectName string, volName string, newDesc
+ 		}
+ 	}
+ 
+-	// Update the database if something changed.
+-	if len(changedConfig) != 0 || newDesc != curVol.Description {
+-		err = b.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+-			return tx.UpdateStoragePoolVolume(ctx, projectName, volName, db.StoragePoolVolumeTypeCustom, b.ID(), newDesc, newConfig)
+-		})
+-		if err != nil {
+-			return err
+-		}
+-	}
+-
+ 	b.state.Events.SendLifecycle(projectName, lifecycle.StorageVolumeUpdated.Event(newVol, string(newVol.Type()), projectName, op, nil))
+ 
+ 	return nil

@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:45:57 -0500
+Subject: [PATCH] incusd: Only authenticate guest API connections as a running
+ VM
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit cb7b5b36cb46ba0110913261e96ea84299d6ab99)
+---
+ cmd/incusd/api_vsock.go              | 29 +++++++++++++++++++---------
+ internal/server/db/instances.go      | 27 ++++++++++++++++----------
+ internal/server/db/instances_test.go | 27 ++++++++++++++++++++++++++
+ 3 files changed, 64 insertions(+), 19 deletions(-)
+
+diff --git a/cmd/incusd/api_vsock.go b/cmd/incusd/api_vsock.go
+index e685a6b9fb..90a41107a3 100644
+--- a/cmd/incusd/api_vsock.go
++++ b/cmd/incusd/api_vsock.go
+@@ -15,19 +15,18 @@ import (
+ 
+ func authenticateAgentCert(s *state.State, r *http.Request) (bool, instance.Instance, error) {
+ 	var vsockID int
+-	trusted := false
+ 
+ 	_, err := fmt.Sscanf(r.RemoteAddr, "vm(%d)", &vsockID)
+ 	if err != nil {
+ 		return false, nil, err
+ 	}
+ 
+-	var clusterInst *cluster.Instance
++	var clusterInsts []cluster.Instance
+ 
+ 	err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 		var err error
+ 
+-		clusterInst, err = tx.GetLocalInstanceWithVsockID(ctx, vsockID)
++		clusterInsts, err = tx.GetLocalInstancesWithVsockID(ctx, vsockID)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -38,15 +37,27 @@ func authenticateAgentCert(s *state.State, r *http.Request) (bool, instance.Inst
+ 		return false, nil, err
+ 	}
+ 
+-	inst, err := instance.LoadByProjectAndName(s, clusterInst.Project, clusterInst.Name)
+-	if err != nil {
+-		return false, nil, err
++	if len(r.TLS.PeerCertificates) == 0 {
++		return false, nil, nil
+ 	}
+ 
+-	agentCert := inst.(instance.VM).AgentCertificate()
++	for _, clusterInst := range clusterInsts {
++		inst, err := instance.LoadByProjectAndName(s, clusterInst.Project, clusterInst.Name)
++		if err != nil {
++			return false, nil, err
++		}
++
++		// Only a running instance can hold the vsock ID, other records are left from a previous start.
++		if inst.InitPID() <= 0 {
++			continue
++		}
++
++		agentCert := inst.(instance.VM).AgentCertificate()
++		if agentCert == nil {
++			continue
++		}
+ 
+-	if len(r.TLS.PeerCertificates) > 0 {
+-		trusted, _ = localUtil.CheckTrustState(*r.TLS.PeerCertificates[0], map[string]x509.Certificate{"0": *agentCert}, nil, false)
++		trusted, _ := localUtil.CheckTrustState(*r.TLS.PeerCertificates[0], map[string]x509.Certificate{"0": *agentCert}, nil, false)
+ 		if trusted {
+ 			return true, inst, nil
+ 		}
+diff --git a/internal/server/db/instances.go b/internal/server/db/instances.go
+index 39054e30af..2be78fa539 100644
+--- a/internal/server/db/instances.go
++++ b/internal/server/db/instances.go
+@@ -814,27 +814,34 @@ func (c *ClusterTx) GetInstanceSnapshotsWithName(ctx context.Context, project st
+ 	return instances, nil
+ }
+ 
+-// GetLocalInstanceWithVsockID returns all available instances with the given config key and value.
+-func (c *ClusterTx) GetLocalInstanceWithVsockID(ctx context.Context, vsockID int) (*cluster.Instance, error) {
++// GetLocalInstancesWithVsockID returns all local VMs that used the given vsock ID as of last start.
++func (c *ClusterTx) GetLocalInstancesWithVsockID(ctx context.Context, vsockID int) ([]cluster.Instance, error) {
+ 	q := `
+ SELECT instances.id, projects.name AS project, instances.name, nodes.name AS node, instances.type, instances.architecture, instances.ephemeral, instances.creation_date, instances.stateful, instances.last_use_date, coalesce(instances.description, ''), instances.expiry_date
+   FROM instances JOIN projects ON instances.project_id = projects.id JOIN nodes ON instances.node_id = nodes.id JOIN instances_config ON instances.id = instances_config.instance_id
+-  WHERE instances.node_id = ? AND instances.type = ? AND instances_config.key = "volatile.vsock_id" AND instances_config.value = ? LIMIT 1
++  WHERE instances.node_id = ? AND instances.type = ? AND instances_config.key = "volatile.vsock_id" AND instances_config.value = ?
++  ORDER BY instances.id
+   `
+ 
+-	inargs := []any{c.nodeID, instancetype.VM, vsockID}
+-	inst := cluster.Instance{}
++	instances := []cluster.Instance{}
+ 
+-	err := c.tx.QueryRowContext(ctx, q, inargs...).Scan(&inst.ID, &inst.Project, &inst.Name, &inst.Node, &inst.Type, &inst.Architecture, &inst.Ephemeral, &inst.CreationDate, &inst.Stateful, &inst.LastUseDate, &inst.Description, &inst.ExpiryDate)
+-	if err != nil {
+-		if errors.Is(err, sql.ErrNoRows) {
+-			return nil, api.StatusErrorf(http.StatusNotFound, "Instance not found")
++	err := query.Scan(ctx, c.tx, q, func(scan func(dest ...any) error) error {
++		inst := cluster.Instance{}
++
++		err := scan(&inst.ID, &inst.Project, &inst.Name, &inst.Node, &inst.Type, &inst.Architecture, &inst.Ephemeral, &inst.CreationDate, &inst.Stateful, &inst.LastUseDate, &inst.Description, &inst.ExpiryDate)
++		if err != nil {
++			return err
+ 		}
+ 
++		instances = append(instances, inst)
++
++		return nil
++	}, c.nodeID, instancetype.VM, vsockID)
++	if err != nil {
+ 		return nil, err
+ 	}
+ 
+-	return &inst, nil
++	return instances, nil
+ }
+ 
+ // GetInstancePool returns the storage pool of a given instance (or snapshot).
+diff --git a/internal/server/db/instances_test.go b/internal/server/db/instances_test.go
+index a79954c52c..95b939d641 100644
+--- a/internal/server/db/instances_test.go
++++ b/internal/server/db/instances_test.go
+@@ -632,6 +632,33 @@ func TestGetLocalInstancesInProject(t *testing.T) {
+ 	assert.Equal(t, map[string]map[string]string{"root": {"type": "disk", "x": "y"}}, cluster.DevicesToAPI(c3Devices))
+ }
+ 
++func TestGetLocalInstancesWithVsockID(t *testing.T) {
++	tx, cleanup := db.NewTestClusterTx(t)
++	defer cleanup()
++
++	for _, name := range []string{"v1", "v2", "v3"} {
++		addContainer(t, tx, 1, name)
++
++		_, err := tx.Tx().Exec("UPDATE instances SET type=? WHERE name=?", instancetype.VM, name)
++		require.NoError(t, err)
++	}
++
++	addContainerConfig(t, tx, "v1", "volatile.vsock_id", "1234")
++	addContainerConfig(t, tx, "v2", "volatile.vsock_id", "1234")
++	addContainerConfig(t, tx, "v3", "volatile.vsock_id", "5678")
++
++	// All the instances recorded with the ID are returned, it's up to the caller to pick the running one.
++	instances, err := tx.GetLocalInstancesWithVsockID(context.TODO(), 1234)
++	require.NoError(t, err)
++	require.Len(t, instances, 2)
++	assert.Equal(t, "v1", instances[0].Name)
++	assert.Equal(t, "v2", instances[1].Name)
++
++	instances, err = tx.GetLocalInstancesWithVsockID(context.TODO(), 42)
++	require.NoError(t, err)
++	assert.Empty(t, instances)
++}
++
+ func addContainer(t *testing.T, tx *db.ClusterTx, nodeID int64, name string) {
+ 	stmt := `
+ INSERT INTO instances(node_id, name, architecture, type, project_id, description) VALUES (?, ?, 1, ?, 1, '')

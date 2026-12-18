@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:55:57 -0500
+Subject: [PATCH] incusd/network/ovn: Drop uplink traffic using a network's own
+ addresses as source
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 62b32a407b76d877280a647132ac780087af2ca3)
+---
+ cmd/incusd/patches.go                 | 83 +++++++++++++++++++++++++++
+ internal/server/network/driver_ovn.go | 18 ++++++
+ test/suites/network_ovn.sh            |  4 +-
+ 3 files changed, 103 insertions(+), 2 deletions(-)
+
+diff --git a/cmd/incusd/patches.go b/cmd/incusd/patches.go
+index 43db51362a..c46087a034 100644
+--- a/cmd/incusd/patches.go
++++ b/cmd/incusd/patches.go
+@@ -115,6 +115,7 @@ var patches = []patch{
+ 	{name: "clustering_server_cert_name", stage: patchPostDaemonStorage, run: patchClusteringServerCertName},
+ 	{name: "instance_devices_permissions", stage: patchPostDaemonStorage, run: patchInstanceDevicesPermissions},
+ 	{name: "auth_openfga_shared_networks_project", stage: patchPostNetworks, run: patchGenericAuthorization},
++	{name: "network_ovn_router_policy_uplink_spoofing", stage: patchPostDaemonStorage, run: patchGenericNetwork(patchNetworkOVNRouterPolicy)},
+ }
+ 
+ type patchRun func(name string, d *Daemon) error
+@@ -2424,4 +2425,86 @@ func patchInstanceDevicesPermissions(_ string, d *Daemon) error {
+ 	return nil
+ }
+ 
++// patchNetworkOVNRouterPolicy re-applies the OVN logical router policies.
++func patchNetworkOVNRouterPolicy(_ string, d *Daemon) error {
++	s := d.State()
++
++	// Only apply patch on leader.
++	var err error
++	var localConfig *node.Config
++	isLeader := false
++
++	err = d.db.Node.Transaction(s.ShutdownCtx, func(ctx context.Context, tx *db.NodeTx) error {
++		localConfig, err = node.ConfigLoad(ctx, tx)
++		return err
++	})
++	if err != nil {
++		return err
++	}
++
++	leaderAddress, err := s.Cluster.LeaderAddress()
++	if err != nil {
++		// If we're not clustered, we're the leader.
++		if !errors.Is(err, cluster.ErrNodeIsNotClustered) {
++			return err
++		}
++
++		isLeader = true
++	} else if localConfig.ClusterAddress() == leaderAddress {
++		isLeader = true
++	}
++
++	if !isLeader {
++		return nil
++	}
++
++	// Get all networks.
++	var networks map[string]map[int64]api.Network
++
++	err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
++		networks, err = tx.GetCreatedNetworks(ctx)
++
++		return err
++	})
++	if err != nil {
++		return err
++	}
++
++	for projectName, projectNetworks := range networks {
++		for _, netInfo := range projectNetworks {
++			if netInfo.Type != "ovn" {
++				continue
++			}
++
++			// Check that OVN is available.
++			_, _, err := s.OVN()
++			if err != nil {
++				logger.Errorf("Failed to connect to OVN: %v", err)
++				return errRetryNextTime
++			}
++
++			n, err := network.LoadByName(s, projectName, netInfo.Name)
++			if err != nil {
++				return fmt.Errorf("Failed loading network %q in project %q: %w", netInfo.Name, projectName, err)
++			}
++
++			ovnNet, ok := n.(interface{ RouterPolicySetup() error })
++			if !ok {
++				continue
++			}
++
++			err = ovnNet.RouterPolicySetup()
++			if err != nil {
++				if errors.Is(err, ovn.ErrNotFound) {
++					continue // Skip networks that don't exist on the OVN side.
++				}
++
++				return fmt.Errorf("Failed applying router policy for network %q in project %q: %w", netInfo.Name, projectName, err)
++			}
++		}
++	}
++
++	return nil
++}
++
+ // Patches end here
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index 88dc5ccfba..6a3d45caa6 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -4339,6 +4339,19 @@ func (n *ovn) logicalRouterPolicySetup(ovnnb *networkOVN.NB, excludePeers ...int
+ 				Match:    fmt.Sprintf(`(inport == "%s")`, intRouterPort),
+ 				Action:   "drop",
+ 			},
++			networkOVN.OVNRouterPolicy{
++				// Drop IPv6 packets arriving on external uplink port with an internal source address.
++				// This prevents spoofing of the internal address set that ACL rules (@internal/@external) rely on.
++				Priority: ovnRouterPolicyPeerDropPriority,
++				Match:    fmt.Sprintf(`(inport == "%s" && ip6 && ip6.src == $%s_ip6)`, extRouterPort, addrSetPrefix),
++				Action:   "drop",
++			},
++			networkOVN.OVNRouterPolicy{
++				// Drop IPv4 packets arriving on external uplink port with an internal source address.
++				Priority: ovnRouterPolicyPeerDropPriority,
++				Match:    fmt.Sprintf(`(inport == "%s" && ip4 && ip4.src == $%s_ip4)`, extRouterPort, addrSetPrefix),
++				Action:   "drop",
++			},
+ 		)
+ 	}
+ 
+@@ -4382,6 +4395,11 @@ func (n *ovn) logicalRouterPolicySetup(ovnnb *networkOVN.NB, excludePeers ...int
+ 	return n.ovnnb.UpdateLogicalRouterPolicy(context.TODO(), n.getRouterName(), policies...)
+ }
+ 
++// RouterPolicySetup re-applies the security policy of the network's logical router.
++func (n *ovn) RouterPolicySetup() error {
++	return n.logicalRouterPolicySetup(n.ovnnb)
++}
++
+ // ensureNetworkPortGroup ensures that the network level port group (used for classifying NICs connected to this
+ // network as internal) exists.
+ func (n *ovn) ensureNetworkPortGroup(projectID int64) error {
+diff --git a/test/suites/network_ovn.sh b/test/suites/network_ovn.sh
+index ac2d569c56..0c293aefbb 100644
+--- a/test/suites/network_ovn.sh
++++ b/test/suites/network_ovn.sh
+@@ -2276,8 +2276,8 @@ test_network_ovn_parent() {
+     ovn-nbctl lr-route-list "${peerRouter}" | grep -F "fd42:4242:4242:1012::/64"
+     ovn-nbctl lr-route-list "${parentRouter}" | grep -F "10.10.14.0/24"
+ 
+-    # The peer drops uplink traffic spoofing any of them.
+-    [ "$(ovn-nbctl lr-policy-list "${peerRouter}" | grep -c 'lrp-ext"')" = "6" ]
++    # The peer drops uplink traffic spoofing any of them or its own addresses.
++    [ "$(ovn-nbctl lr-policy-list "${peerRouter}" | grep -c 'lrp-ext"')" = "8" ]
+ 
+     incus launch "${instanceImage}" u3 -s "${poolName}" -n ovn4
+     sleep 5

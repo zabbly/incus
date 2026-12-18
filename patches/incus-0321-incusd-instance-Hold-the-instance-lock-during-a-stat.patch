@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:36:56 -0500
+Subject: [PATCH] incusd/instance: Hold the instance lock during a stateless
+ cluster move
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit ca0aea90815be7f6b45373047c6cc5eb36f70885)
+---
+ cmd/incusd/instance_post.go                   | 17 +++++++++++++++
+ cmd/incusd/migrate.go                         |  2 ++
+ cmd/incusd/migrate_instance.go                |  1 +
+ .../server/instance/drivers/driver_lxc.go     | 21 ++++++++++++-------
+ .../server/instance/drivers/driver_qemu.go    | 21 ++++++++++++-------
+ .../server/instance/instance_interface.go     |  1 +
+ 6 files changed, 47 insertions(+), 16 deletions(-)
+
+diff --git a/cmd/incusd/instance_post.go b/cmd/incusd/instance_post.go
+index 6504ecc323..a55b1f2fde 100644
+--- a/cmd/incusd/instance_post.go
++++ b/cmd/incusd/instance_post.go
+@@ -1074,12 +1074,29 @@ func migrateInstance(ctx context.Context, s *state.State, inst instance.Instance
+ 			delete(targetInstInfo.Config, "volatile.last_state.power")
+ 		}
+ 
++		// Keep the instance stopped until its record and storage are gone from this member.
++		var moveOp *operationlock.InstanceOperation
++		if !req.Live {
++			moveOp, err = operationlock.Create(inst.Project().Name, inst.Name(), op, operationlock.ActionMigrate, false, false)
++			if err != nil {
++				return fmt.Errorf("Failed getting exclusive access to instance: %w", err)
++			}
++
++			defer moveOp.Done(nil)
++
++			if inst.IsRunning() {
++				return errors.New("Instance must be stopped for a stateless move to another cluster member")
++			}
++		}
++
+ 		// Setup a new migration source.
+ 		sourceMigration, err := newMigrationSource(inst, req.Live, false, req.AllowInconsistent, clusterMoveSourceName, req.Pool, req.Devices, localDiskTransfer.diskNames(), nil)
+ 		if err != nil {
+ 			return fmt.Errorf("Failed setting up instance migration on source: %w", err)
+ 		}
+ 
++		sourceMigration.instOp = moveOp
++
+ 		run := func(_ *operations.Operation) error {
+ 			return sourceMigration.do(op)
+ 		}
+diff --git a/cmd/incusd/migrate.go b/cmd/incusd/migrate.go
+index dae46f3f0d..86d48c2380 100644
+--- a/cmd/incusd/migrate.go
++++ b/cmd/incusd/migrate.go
+@@ -18,6 +18,7 @@ import (
+ 	"github.com/lxc/incus/v7/internal/jmap"
+ 	"github.com/lxc/incus/v7/internal/migration"
+ 	"github.com/lxc/incus/v7/internal/server/instance"
++	"github.com/lxc/incus/v7/internal/server/instance/operationlock"
+ 	localMigration "github.com/lxc/incus/v7/internal/server/migration"
+ 	"github.com/lxc/incus/v7/internal/server/operations"
+ 	"github.com/lxc/incus/v7/shared/api"
+@@ -172,6 +173,7 @@ type migrationSourceWs struct {
+ 	clusterMoveSourceName string
+ 	devices               api.DevicesMap
+ 	skipDependentVolumes  []string
++	instOp                *operationlock.InstanceOperation
+ 
+ 	pushCertificate  string
+ 	pushOperationURL string
+diff --git a/cmd/incusd/migrate_instance.go b/cmd/incusd/migrate_instance.go
+index eee1c1d8a8..41ee907e76 100644
+--- a/cmd/incusd/migrate_instance.go
++++ b/cmd/incusd/migrate_instance.go
+@@ -152,6 +152,7 @@ func (s *migrationSourceWs) do(migrateOp *operations.Operation) error {
+ 		AllowInconsistent:    s.allowInconsistent,
+ 		Devices:              s.devices,
+ 		SkipDependentVolumes: s.skipDependentVolumes,
++		InstanceOperation:    s.instOp,
+ 	})
+ 	if err != nil {
+ 		l.Error("Failed migration on source", logger.Ctx{"err": err})
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index ac22f59d95..2edf557201 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -6340,15 +6340,20 @@ func (d *lxc) MigrateSend(args instance.MigrateSendArgs) error {
+ 
+ 	// Check for an existing operation.
+ 
+-	// Setup a new operation.
+-	op := operationlock.Get(d.Project().Name, d.Name())
+-	if op != nil && op.ActionMatch(operationlock.ActionMigrate) {
+-		return errors.New("The instance is already being migrated")
+-	}
++	// Setup a new operation, unless the caller already holds the lock.
++	var op *operationlock.InstanceOperation
++	if args.InstanceOperation == nil {
++		op = operationlock.Get(d.Project().Name, d.Name())
++		if op != nil && op.ActionMatch(operationlock.ActionMigrate) {
++			return errors.New("The instance is already being migrated")
++		}
+ 
+-	op, err := operationlock.CreateWaitGet(d.Project().Name, d.Name(), d.op, operationlock.ActionMigrate, nil, false, true)
+-	if err != nil {
+-		return err
++		var err error
++
++		op, err = operationlock.CreateWaitGet(d.Project().Name, d.Name(), d.op, operationlock.ActionMigrate, nil, false, true)
++		if err != nil {
++			return err
++		}
+ 	}
+ 
+ 	// If not running, stop any forkfile instance.
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 93d0124d6c..60ffba35c6 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -8915,15 +8915,20 @@ func (d *qemu) MigrateSend(args instance.MigrateSendArgs) error {
+ 		return errors.New("Live migration requires migration.stateful to be set to true")
+ 	}
+ 
+-	// Setup a new operation.
+-	op := operationlock.Get(d.Project().Name, d.Name())
+-	if op != nil && op.ActionMatch(operationlock.ActionMigrate) {
+-		return errors.New("The instance is already being migrated")
+-	}
++	// Setup a new operation, unless the caller already holds the lock.
++	var op *operationlock.InstanceOperation
++	if args.InstanceOperation == nil {
++		op = operationlock.Get(d.Project().Name, d.Name())
++		if op != nil && op.ActionMatch(operationlock.ActionMigrate) {
++			return errors.New("The instance is already being migrated")
++		}
+ 
+-	op, err := operationlock.CreateWaitGet(d.Project().Name, d.Name(), d.op, operationlock.ActionMigrate, nil, false, true)
+-	if err != nil {
+-		return err
++		var err error
++
++		op, err = operationlock.CreateWaitGet(d.Project().Name, d.Name(), d.op, operationlock.ActionMigrate, nil, false, true)
++		if err != nil {
++			return err
++		}
+ 	}
+ 
+ 	// Wait for essential migration connections before negotiation.
+diff --git a/internal/server/instance/instance_interface.go b/internal/server/instance/instance_interface.go
+index 31f0b0a03d..77526efee0 100644
+--- a/internal/server/instance/instance_interface.go
++++ b/internal/server/instance/instance_interface.go
+@@ -276,6 +276,7 @@ type MigrateSendArgs struct {
+ 	AllowInconsistent    bool
+ 	Devices              api.DevicesMap
+ 	SkipDependentVolumes []string
++	InstanceOperation    *operationlock.InstanceOperation // Lock already held (and released) by the caller, if any.
+ }
+ 
+ // MigrateReceiveArgs represent arguments for instance migration receive.

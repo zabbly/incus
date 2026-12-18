@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:29:26 -0500
+Subject: [PATCH] incusd/instance/qemu: Use the opened file for dependent disk
+ data files
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit d9c8c865723e853e5e82933685edf957b514179b)
+---
+ .../server/instance/drivers/driver_qemu.go    |  5 +++-
+ internal/server/storage/drivers/utils.go      |  2 +-
+ internal/server/storage/drivers/utils_test.go | 25 +++++++++++++++++++
+ 3 files changed, 30 insertions(+), 2 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 5c180ceacf..4087437110 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -5884,7 +5884,10 @@ func (d *qemu) addDriveConfig(qemuDev map[string]any, bootIndexes map[string]int
+ 
+ 			// Dependent disks get a metadata image like the root disk so they can hold persistent bitmaps.
+ 			if d.isDependentDisk(driveConf.DevName) && driveConf.FSType != "iso9660" && !slices.Contains(driveConf.Opts, "ro") {
+-				qcow2Path, dataFilePath, err := d.ensureMetadataImage(srcDevPath, driveConf.DevName, driveConf.Qcow2)
++				// Use the opened file as its path may lead elsewhere by now (by PID as qemu-img opens it too).
++				rawPath := fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd)
++
++				qcow2Path, dataFilePath, err := d.ensureMetadataImage(rawPath, driveConf.DevName, driveConf.Qcow2)
+ 				if err != nil {
+ 					return nil, err
+ 				}
+diff --git a/internal/server/storage/drivers/utils.go b/internal/server/storage/drivers/utils.go
+index f9d15e7bc2..61821727e9 100644
+--- a/internal/server/storage/drivers/utils.go
++++ b/internal/server/storage/drivers/utils.go
+@@ -893,7 +893,7 @@ func BlockDiskSizeBytes(blockDiskPath string) (int64, error) {
+ 	}
+ 
+ 	// Block device is assumed to be a raw file.
+-	fi, err := os.Lstat(blockDiskPath)
++	fi, err := os.Stat(blockDiskPath)
+ 	if err != nil {
+ 		return -1, err
+ 	}
+diff --git a/internal/server/storage/drivers/utils_test.go b/internal/server/storage/drivers/utils_test.go
+index c576baf8ee..cb26cfa3bd 100644
+--- a/internal/server/storage/drivers/utils_test.go
++++ b/internal/server/storage/drivers/utils_test.go
+@@ -1,9 +1,14 @@
+ package drivers
+ 
+ import (
++	"fmt"
++	"os"
++	"path/filepath"
+ 	"testing"
+ 
+ 	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++	"golang.org/x/sys/unix"
+ )
+ 
+ // Test GetVolumeMountPath.
+@@ -35,3 +40,23 @@ func TestGetVolumeMountPath(t *testing.T) {
+ 	expected = GetPoolMountPath(poolName) + "/virtual-machines/testvol"
+ 	assert.Equal(t, expected, path)
+ }
++
++// Test BlockDiskSizeBytes on a raw file, by path and through a file descriptor that was opened for it.
++func TestBlockDiskSizeBytes(t *testing.T) {
++	path := filepath.Join(t.TempDir(), genericVolumeDiskFile)
++	require.NoError(t, os.WriteFile(path, nil, 0o600))
++	require.NoError(t, os.Truncate(path, 1024*1024))
++
++	size, err := BlockDiskSizeBytes(path)
++	require.NoError(t, err)
++	assert.Equal(t, int64(1024*1024), size)
++
++	f, err := os.OpenFile(path, unix.O_PATH|unix.O_CLOEXEC, 0)
++	require.NoError(t, err)
++
++	defer func() { _ = f.Close() }()
++
++	size, err = BlockDiskSizeBytes(fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), f.Fd()))
++	require.NoError(t, err)
++	assert.Equal(t, int64(1024*1024), size)
++}

@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:59:30 -0500
+Subject: [PATCH] incusd/storage: Use a socket per offline NBD request
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit c412910108642bf4a94bf910389ca9b027a9cda4)
+---
+ internal/server/storage/backend.go | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index 24cc291fad..935e40f441 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -24,6 +24,7 @@ import (
+ 	"syscall"
+ 	"time"
+ 
++	"github.com/google/uuid"
+ 	"go.yaml.in/yaml/v4"
+ 	"golang.org/x/sync/errgroup"
+ 
+@@ -10956,7 +10957,8 @@ func (b *backend) GetCustomVolumeNBD(projectName string, volName string, writabl
+ 
+ // connectOfflineNBD spawns qemu-nbd for the given volume.
+ func (b *backend) connectOfflineNBD(vol drivers.Volume, writable bool) (net.Conn, func(), error) {
+-	socketPath := filepath.Join(internalUtil.RunPath(fmt.Sprintf("%s-nbd.sock", vol.Name())))
++	// Use a socket per request, the volume name isn't unique across pools and volume types.
++	socketPath := internalUtil.RunPath(fmt.Sprintf("nbd-%s.sock", uuid.New().String()))
+ 
+ 	cmd := exec.Command("qemu-nbd", fmt.Sprintf("--socket=%s", socketPath))
+ 	if !writable {
+@@ -10980,6 +10982,9 @@ func (b *backend) connectOfflineNBD(vol drivers.Volume, writable bool) (net.Conn
+ 	errCh := make(chan string, 1)
+ 
+ 	go func() {
++		// Nothing reuses the socket, don't leave it behind.
++		defer func() { _ = os.Remove(socketPath) }()
++
+ 		err := b.Driver().ActivateTask(vol, func(devPath string, op *operations.Operation) error {
+ 			volDiskPath, err := b.Driver().GetVolumeDiskPath(vol)
+ 			if err != nil {

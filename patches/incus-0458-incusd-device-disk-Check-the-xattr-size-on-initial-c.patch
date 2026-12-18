@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:21:46 -0500
+Subject: [PATCH] incusd/device/disk: Check the xattr size on initial copy
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 5ca60d4f9916d5eb5383e7e522fef6d54e928d59)
+---
+ internal/server/device/disk_initial_copy.go | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/internal/server/device/disk_initial_copy.go b/internal/server/device/disk_initial_copy.go
+index c824023f1e..196cfc8412 100644
+--- a/internal/server/device/disk_initial_copy.go
++++ b/internal/server/device/disk_initial_copy.go
+@@ -595,6 +595,11 @@ func copyXattrs(srcFd int, dstFd int, mapID idMapper) error {
+ 			return err
+ 		}
+ 
++		// An empty buffer gets the new size rather than ERANGE.
++		if valueSize > len(value) {
++			return fmt.Errorf("Failed getting xattr %q: %w", name, unix.ERANGE)
++		}
++
+ 		value, err = mapXattr(name, value[:valueSize], &st, mapID)
+ 		if err != nil {
+ 			return fmt.Errorf("Failed mapping xattr %q: %w", name, err)

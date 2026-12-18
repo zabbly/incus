@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:33:15 -0500
+Subject: [PATCH] incusd/storage/btrfs: Reset owner and mode of received
+ instance subvolumes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4e158754eb9b5fa00715312f6268582d46ed7130)
+---
+ .../storage/drivers/driver_btrfs_utils.go     | 22 +++++++++++++++++++
+ .../storage/drivers/driver_btrfs_volumes.go   | 16 ++++++++++++++
+ 2 files changed, 38 insertions(+)
+
+diff --git a/internal/server/storage/drivers/driver_btrfs_utils.go b/internal/server/storage/drivers/driver_btrfs_utils.go
+index f80f35edc6..d1d412c980 100644
+--- a/internal/server/storage/drivers/driver_btrfs_utils.go
++++ b/internal/server/storage/drivers/driver_btrfs_utils.go
+@@ -894,6 +894,28 @@ func (d *btrfs) receiveSubVolume(r io.Reader, receivePath string, tracker *iopro
+ 	return subVolPath, nil
+ }
+ 
++// protectReceivedRoot resets the owner and mode of a received instance subvolume to those of a new instance.
++func (d *btrfs) protectReceivedRoot(path string) error {
++	f, err := os.OpenFile(path, unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
++	if err != nil {
++		return fmt.Errorf("Failed opening received subvolume %q: %w", path, err)
++	}
++
++	defer logger.WarnOnError(f.Close, "Failed to close received subvolume")
++
++	err = f.Chown(0, 0)
++	if err != nil {
++		return fmt.Errorf("Failed to chown received subvolume %q: %w", path, err)
++	}
++
++	err = f.Chmod(0o100)
++	if err != nil {
++		return fmt.Errorf("Failed to chmod received subvolume %q: %w", path, err)
++	}
++
++	return nil
++}
++
+ // checkReceivedSubvolume ensures that path is a subvolume of the pool reached without following any symlink.
+ func (d *btrfs) checkReceivedSubvolume(path string) error {
+ 	poolMountPath := GetPoolMountPath(d.name)
+diff --git a/internal/server/storage/drivers/driver_btrfs_volumes.go b/internal/server/storage/drivers/driver_btrfs_volumes.go
+index 4f5cf4cb5f..b2f48c5d5e 100644
+--- a/internal/server/storage/drivers/driver_btrfs_volumes.go
++++ b/internal/server/storage/drivers/driver_btrfs_volumes.go
+@@ -415,6 +415,14 @@ func (d *btrfs) CreateVolumeFromBackup(vol Volume, srcBackup backup.Info, srcDat
+ 			return nil, nil, err
+ 		}
+ 
++		// Don't expose the instance through the owner and mode in the stream.
++		if filepath.Join(string(filepath.Separator), copyOp.path) == string(filepath.Separator) && vol.volType.IsInstance() {
++			err = d.protectReceivedRoot(copyOp.src)
++			if err != nil {
++				return nil, nil, err
++			}
++		}
++
+ 		// Earlier subvolumes are in place by now and may hold symlinks.
+ 		dest, err := d.subvolumePath(copyOp.volPath, copyOp.path)
+ 		if err != nil {
+@@ -797,6 +805,14 @@ func (d *btrfs) createVolumeFromMigrationOptimized(vol Volume, conn io.ReadWrite
+ 			return err
+ 		}
+ 
++		// Don't expose the instance through the owner and mode in the stream.
++		if filepath.Join(string(filepath.Separator), op.path) == string(filepath.Separator) && vol.volType.IsInstance() {
++			err = d.protectReceivedRoot(op.src)
++			if err != nil {
++				return err
++			}
++		}
++
+ 		// Earlier subvolumes are in place by now and may hold symlinks.
+ 		dest, err := d.subvolumePath(op.volPath, op.path)
+ 		if err != nil {

@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:47:40 -0500
+Subject: [PATCH] incusd/network/acl: Keep the log names of OVN NIC default
+ rules within OVN's limit
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 75a415615c2c0dbcacd7ae7c32513d19e9e38e49)
+---
+ internal/server/network/acl/acl_ovn.go | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/internal/server/network/acl/acl_ovn.go b/internal/server/network/acl/acl_ovn.go
+index 34d52a54f7..cb07a1effe 100644
+--- a/internal/server/network/acl/acl_ovn.go
++++ b/internal/server/network/acl/acl_ovn.go
+@@ -2,6 +2,7 @@ package acl
+ 
+ import (
+ 	"context"
++	"crypto/sha256"
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
+@@ -28,6 +29,9 @@ const (
+ 	ovnACLPriorityNICDefaultActionIngress = 100
+ )
+ 
++// ovnACLNameMaxLength is the longest ACL name (the label of its log entries) that OVN accepts.
++const ovnACLNameMaxLength = 63
++
+ // Egress rules are from-lport and ingress rules are to-lport, which OVN evaluates as separate tables.
+ // Traffic between two NICs has to pass both, so the priorities only compare within a direction.
+ const (
+@@ -1532,6 +1536,19 @@ func OVNPortGroupInstanceNICSchedule(portUUID ovn.OVNSwitchPortUUID, changeSet m
+ 	}
+ }
+ 
++// ovnInstanceNICLogPrefix shortens a log prefix that would make the NIC default rule names too long for OVN.
++func ovnInstanceNICLogPrefix(logPrefix string) string {
++	maxLength := ovnACLNameMaxLength - len("-ingress")
++	if len(logPrefix) <= maxLength {
++		return logPrefix
++	}
++
++	// Keep the start of the prefix and replace the rest with a hash of the whole.
++	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(logPrefix)))[:8]
++
++	return fmt.Sprintf("%s-%s", logPrefix[:maxLength-len(hash)-1], hash)
++}
++
+ // OVNApplyInstanceNICDefaultRules applies instance NIC default rules to per-network port group.
+ func OVNApplyInstanceNICDefaultRules(client *ovn.NB, switchPortGroup ovn.OVNPortGroup, logPrefix string, nicPortName ovn.OVNSwitchPort, ingressAction string, ingressLogged bool, egressAction string, egressLogged bool) error {
+ 	if !slices.Contains(ValidActions, ingressAction) {
+@@ -1551,6 +1568,9 @@ func OVNApplyInstanceNICDefaultRules(client *ovn.NB, switchPortGroup ovn.OVNPort
+ 		egressAction = "allow-related"
+ 	}
+ 
++	// The prefix holds the device name, which can be too long for an OVN ACL name.
++	logPrefix = ovnInstanceNICLogPrefix(logPrefix)
++
+ 	rules := []ovn.OVNACLRule{
+ 		{
+ 			Direction: "from-lport",

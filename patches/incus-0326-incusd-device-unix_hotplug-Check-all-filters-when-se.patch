@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:42:53 -0500
+Subject: [PATCH] incusd/device/unix_hotplug: Check all filters when selecting
+ the device at start
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 319d46a825308d72264e7ae45d46a499fd7a4884)
+---
+ cmd/incusd/devices.go                         |  5 +----
+ .../device_utils_unix_hotplug_events.go       | 10 +++++++++
+ internal/server/device/unix_hotplug.go        | 22 +++++++++++--------
+ 3 files changed, 24 insertions(+), 13 deletions(-)
+
+diff --git a/cmd/incusd/devices.go b/cmd/incusd/devices.go
+index 431927d8d7..6f9f5f47ca 100644
+--- a/cmd/incusd/devices.go
++++ b/cmd/incusd/devices.go
+@@ -234,10 +234,7 @@ func deviceNetlinkListener() (chan []string, chan device.USBEvent, chan device.U
+ 					continue
+ 				}
+ 
+-				var pci string
+-				if strings.HasPrefix(props["DEVPATH"], "/devices/pci") {
+-					pci = filepath.Base(strings.Split(props["DEVPATH"], "/usb")[0])
+-				}
++				pci := device.UnixHotplugPCIAddress(props["DEVPATH"])
+ 
+ 				vendor := ""
+ 				product := ""
+diff --git a/internal/server/device/device_utils_unix_hotplug_events.go b/internal/server/device/device_utils_unix_hotplug_events.go
+index 28b586ab8c..970671984b 100644
+--- a/internal/server/device/device_utils_unix_hotplug_events.go
++++ b/internal/server/device/device_utils_unix_hotplug_events.go
+@@ -2,6 +2,7 @@ package device
+ 
+ import (
+ 	"fmt"
++	"path/filepath"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+@@ -94,6 +95,15 @@ func UnixHotplugRunHandlers(s *state.State, event *UnixHotplugEvent) {
+ 	}
+ }
+ 
++// UnixHotplugPCIAddress returns the PCI address of the USB controller from a kernel device path (DEVPATH).
++func UnixHotplugPCIAddress(devPath string) string {
++	if !strings.HasPrefix(devPath, "/devices/pci") {
++		return ""
++	}
++
++	return filepath.Base(strings.Split(devPath, "/usb")[0])
++}
++
+ // UnixHotplugNewEvent instantiates a new UnixHotplugEvent struct.
+ func UnixHotplugNewEvent(action string, vendor string, product string, pci string, major string, minor string, subsystem string, devname string, ueventParts []string, ueventLen int) (UnixHotplugEvent, error) {
+ 	majorInt, err := strconv.ParseUint(major, 10, 32)
+diff --git a/internal/server/device/unix_hotplug.go b/internal/server/device/unix_hotplug.go
+index a67a55ff0e..7f391bf874 100644
+--- a/internal/server/device/unix_hotplug.go
++++ b/internal/server/device/unix_hotplug.go
+@@ -249,7 +249,7 @@ func (d *unixHotplug) postStop() error {
+ 	return nil
+ }
+ 
+-// loadUnixDevice scans the host machine for unix devices with matching product/vendor ids
++// loadUnixDevice scans the host machine for unix devices with matching product/vendor ids and PCI address
+ // and returns the first matching device with the subsystem type char or block.
+ func (d *unixHotplug) loadUnixDevice() *udev.Device {
+ 	// Find device if exists
+@@ -270,13 +270,6 @@ func (d *unixHotplug) loadUnixDevice() *udev.Device {
+ 		}
+ 	}
+ 
+-	if d.config["pci"] != "" {
+-		err := e.AddMatchProperty("ID_PCI_ID", d.config["pci"])
+-		if err != nil {
+-			logger.Warn("Failed to add property to device", logger.Ctx{"property_name": "ID_PCI_ID", "property_value": d.config["pci"], "err": err})
+-		}
+-	}
+-
+ 	err := e.AddMatchIsInitialized()
+ 	if err != nil {
+ 		logger.Warn("Failed to add initialized property to device", logger.Ctx{"err": err})
+@@ -300,7 +293,18 @@ func (d *unixHotplug) loadUnixDevice() *udev.Device {
+ 			continue
+ 		}
+ 
+-		if !strings.HasPrefix(device.Subsystem(), "usb") {
++		if strings.HasPrefix(device.Subsystem(), "usb") {
++			continue
++		}
++
++		// The enumerator returns devices matching any one property, so check all the filters here.
++		event := UnixHotplugEvent{
++			Vendor:  device.PropertyValue("ID_VENDOR_ID"),
++			Product: device.PropertyValue("ID_MODEL_ID"),
++			PCI:     UnixHotplugPCIAddress(device.Devpath()),
++		}
++
++		if unixHotplugIsOurDevice(d.config, &event) {
+ 			return device
+ 		}
+ 	}

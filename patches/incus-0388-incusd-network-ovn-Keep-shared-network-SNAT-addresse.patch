@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:56:33 -0500
+Subject: [PATCH] incusd/network/ovn: Keep shared network SNAT addresses out of
+ restricted projects' NIC external routes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit fde4be3ba69b8469a5daebd4b4ba7f91db03cb51)
+---
+ internal/server/network/driver_ovn.go | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index 6a3d45caa6..c52e861b56 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -5789,6 +5789,9 @@ func (n *ovn) InstanceDevicePortValidateExternalRoutes(instanceProject api.Proje
+ 		}
+ 	}
+ 
++	// A restricted project using a network from another project can't take over its SNAT addresses.
++	snatAddressesAllowed := instanceProject.Name == n.project || util.IsFalseOrEmpty(instanceProject.Config["restricted"])
++
+ 	// Check if uplink has routed ingress anycast mode enabled, as this relaxes the overlap checks.
+ 	ipv4UplinkAnycast := n.uplinkHasIngressRoutedAnycastIPv4(uplink)
+ 	ipv6UplinkAnycast := n.uplinkHasIngressRoutedAnycastIPv6(uplink)
+@@ -5821,7 +5824,7 @@ func (n *ovn) InstanceDevicePortValidateExternalRoutes(instanceProject api.Proje
+ 		// Check the external port route doesn't fall within any existing OVN network external subnets.
+ 		for _, externalSubnetUser := range externalSubnetsInUse {
+ 			// Skip the SNAT addresses of the networks sharing our logical router (as they can be used for NICs in those networks).
+-			if externalSubnetUser.usageType == subnetUsageNetworkSNAT && externalSubnetUser.networkProject == n.project && slices.Contains(relatedNames, externalSubnetUser.networkName) {
++			if snatAddressesAllowed && externalSubnetUser.usageType == subnetUsageNetworkSNAT && externalSubnetUser.networkProject == n.project && slices.Contains(relatedNames, externalSubnetUser.networkName) {
+ 				continue
+ 			}
+ 

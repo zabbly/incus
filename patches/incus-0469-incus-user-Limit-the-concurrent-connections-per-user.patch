@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:21:08 -0500
+Subject: [PATCH] incus-user: Limit the concurrent connections per user
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 3f0f175b1ebfb56a3e218005ba7455b79b051c8f)
+---
+ cmd/incus-user/main_daemon.go | 10 +++++++---
+ cmd/incus-user/proxy.go       | 21 +++++++++++++++++++++
+ 2 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/cmd/incus-user/main_daemon.go b/cmd/incus-user/main_daemon.go
+index 8b7b8068f2..1c0815520a 100644
+--- a/cmd/incus-user/main_daemon.go
++++ b/cmd/incus-user/main_daemon.go
+@@ -18,10 +18,14 @@ import (
+ 	"github.com/lxc/incus/v7/shared/logger"
+ )
+ 
++// maxConnectionsPerUID is the number of concurrent connections proxied for a single user.
++const maxConnectionsPerUID = 512
++
+ var (
+-	mu           sync.RWMutex
+-	connections  uint64
+-	transactions uint64
++	mu                sync.RWMutex
++	connections       uint64
++	connectionsPerUID = map[uint32]uint64{}
++	transactions      uint64
+ )
+ 
+ var projectNames []string
+diff --git a/cmd/incus-user/proxy.go b/cmd/incus-user/proxy.go
+index ed1977f8fa..9e61934321 100644
+--- a/cmd/incus-user/proxy.go
++++ b/cmd/incus-user/proxy.go
+@@ -81,6 +81,27 @@ func proxyConnection(conn *net.UnixConn, serverUnixPath string) {
+ 	logger.Debug("Connected")
+ 	defer logger.Debug("Disconnected")
+ 
++	// Limit the concurrent connections per user.
++	mu.Lock()
++	if connectionsPerUID[creds.Uid] >= maxConnectionsPerUID {
++		mu.Unlock()
++		logger.Warn("Rejecting connection, too many concurrent connections for user")
++		return
++	}
++
++	connectionsPerUID[creds.Uid] += 1
++	mu.Unlock()
++
++	defer func() {
++		mu.Lock()
++		connectionsPerUID[creds.Uid] -= 1
++		if connectionsPerUID[creds.Uid] == 0 {
++			delete(connectionsPerUID, creds.Uid)
++		}
++
++		mu.Unlock()
++	}()
++
+ 	// Check if the user was setup.
+ 	if !util.PathExists(internalUtil.VarPath("users", fmt.Sprintf("%d", creds.Uid))) || !slices.Contains(projectNames, fmt.Sprintf("user-%d", creds.Uid)) {
+ 		log.Infof("Setting up for uid %d", creds.Uid)

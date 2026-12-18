@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:24:16 -0500
+Subject: [PATCH] incusd/storage/drivers: Don't send unmount errors on the
+ closed forkfile channel
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4fdec7ab52bd581d0d960bf47016b5c534d8b1c1)
+---
+ internal/server/storage/drivers/volume.go | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/internal/server/storage/drivers/volume.go b/internal/server/storage/drivers/volume.go
+index 28f5513f75..bc9a2d3a14 100644
+--- a/internal/server/storage/drivers/volume.go
++++ b/internal/server/storage/drivers/volume.go
+@@ -897,6 +897,9 @@ func (v Volume) FileSFTPConn(s *state.State) (net.Conn, error) {
+ 
+ 		defer runUnlock()
+ 
++		// Set once chReady has been closed.
++		spawned := false
++
+ 		err = v.MountTask(func(mountPath string, _ *operations.Operation) error {
+ 			// Start building the command.
+ 			args := []string{
+@@ -991,6 +994,7 @@ func (v Volume) FileSFTPConn(s *state.State) (net.Conn, error) {
+ 			}()
+ 
+ 			// Indicate the process was spawned without error.
++			spawned = true
+ 			close(chReady)
+ 
+ 			// Wait for completion.
+@@ -1004,6 +1008,12 @@ func (v Volume) FileSFTPConn(s *state.State) (net.Conn, error) {
+ 			return nil
+ 		}, nil)
+ 		if err != nil {
++			// An unmount failure can only be logged as the channel is closed.
++			if spawned {
++				logger.Warn("Failed to unmount volume", logger.Ctx{"pool": v.pool, "volume": v.name, "err": err})
++				return
++			}
++
+ 			chReady <- err
+ 		}
+ 	}()

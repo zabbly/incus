@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:38:53 -0500
+Subject: [PATCH] incusd/device/nic_bridged: Only re-attach the recorded veth
+ or tap at startup
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 1b2844f82009cc770604c72ad4d8733df444a82d)
+---
+ internal/server/device/nic_bridged.go | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/internal/server/device/nic_bridged.go b/internal/server/device/nic_bridged.go
+index ccb1179b1b..513d917079 100644
+--- a/internal/server/device/nic_bridged.go
++++ b/internal/server/device/nic_bridged.go
+@@ -2323,13 +2323,19 @@ func (d *nicBridged) Register() error {
+ 	// Determine the bridge name (parent is set for unmanaged, network for managed).
+ 	bridgeName := d.bridgeName()
+ 
+-	// Re-attach the host-side veth to its bridge if it has become orphaned.
+-	networkVethFillFromVolatile(d.config, d.volatileGet())
+-	hostName := d.config["host_name"]
++	// Re-attach the host-side veth recorded by Start to its bridge if it has become orphaned.
++	hostName := d.volatileGet()["host_name"]
++
++	if bridgeName != "" && hostName != "" && util.IsTrueOrEmpty(d.config["attached"]) && network.InterfaceExists(bridgeName) && network.InterfaceExists(hostName) {
++		// Start creates a veth pair for containers and a tap for VMs.
++		hostKind := "veth"
++		if d.inst.Type() == instancetype.VM {
++			hostKind = "tuntap"
++		}
+ 
+-	if bridgeName != "" && hostName != "" && network.InterfaceExists(bridgeName) && network.InterfaceExists(hostName) {
++		// Leave alone anything that has since taken over the name or is attached elsewhere.
+ 		linkInfo, err := ip.LinkByName(hostName)
+-		if err == nil && linkInfo.Master != bridgeName {
++		if err == nil && linkInfo.Kind == hostKind && linkInfo.Master == "" {
+ 			// Re-apply disable_ipv6 before re-attaching to prevent RA processing on the bridge.
+ 			err = localUtil.SysctlSet(fmt.Sprintf("net/ipv6/conf/%s/disable_ipv6", hostName), "1")
+ 			if err != nil && !errors.Is(err, fs.ErrNotExist) {

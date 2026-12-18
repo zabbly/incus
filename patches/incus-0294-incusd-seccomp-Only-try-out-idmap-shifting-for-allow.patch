@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:45:40 -0500
+Subject: [PATCH] incusd/seccomp: Only try out idmap shifting for allowed
+ mounts
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+And resolve the source inside the instance's root.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b7b07e9da394b79944e5b8583bbc355dae1525c7)
+---
+ internal/server/seccomp/seccomp.go      | 48 +++++++++++++++++++-----
+ internal/server/seccomp/seccomp_test.go | 49 +++++++++++++++++++++++++
+ 2 files changed, 87 insertions(+), 10 deletions(-)
+
+diff --git a/internal/server/seccomp/seccomp.go b/internal/server/seccomp/seccomp.go
+index 73e8677966..c0817c9cd4 100644
+--- a/internal/server/seccomp/seccomp.go
++++ b/internal/server/seccomp/seccomp.go
+@@ -2216,14 +2216,6 @@ func (srv *Server) HandleMountSyscall(c Instance, siov *Iovec) int {
+ 	args.fstype = C.GoString(&mntFs[0])
+ 	ctx["fstype"] = args.fstype
+ 
+-	// idmap shift
+-	fullSrcPath := filepath.Join(fmt.Sprintf("/proc/%d/root/", args.pid), args.source)
+-	if util.PathExists(fullSrcPath) {
+-		args.idmapType = srv.MountSyscallShift(c, fullSrcPath, args.fstype)
+-	} else {
+-		args.idmapType = srv.MountSyscallShift(c, args.source, args.fstype)
+-	}
+-
+ 	// unsigned long mountflags
+ 	args.flags = int(siov.req.data.args[3])
+ 
+@@ -2255,6 +2247,12 @@ func (srv *Server) HandleMountSyscall(c Instance, siov *Iovec) int {
+ 		return 0
+ 	}
+ 
++	// idmap shift (the check mounts the source, so only run it for a mount that's allowed)
++	args.idmapType = idmap.StorageTypeNone
++	if fuseBinary == "" {
++		args.idmapType = srv.MountSyscallShift(c, &args)
++	}
++
+ 	idmapset, err := c.CurrentIdmap()
+ 	if err != nil {
+ 		ctx["syscall_continue"] = "true"
+@@ -2546,8 +2544,30 @@ func (srv *Server) MountSyscallValid(c Instance, args *MountArgs) (bool, string)
+ 	return false, ""
+ }
+ 
++// mountSyscallSource opens the source of a mount syscall within the root of its caller.
++func mountSyscallSource(root string, source string) (*os.File, error) {
++	// Open file handle to the root for use with openat2 later.
++	rootDir, err := os.OpenFile(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
++	if err != nil {
++		return nil, err
++	}
++
++	defer logger.WarnOnError(rootDir.Close, "Failed to close root directory")
++
++	// Use openat2 to prevent resolving to a path outside of the root.
++	fd, err := unix.Openat2(int(rootDir.Fd()), source, &unix.OpenHow{
++		Flags:   unix.O_PATH | unix.O_CLOEXEC,
++		Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS,
++	})
++	if err != nil {
++		return nil, err
++	}
++
++	return os.NewFile(uintptr(fd), source), nil
++}
++
+ // MountSyscallShift checks whether this mount syscall needs shifting.
+-func (srv *Server) MountSyscallShift(c Instance, path string, fsType string) idmap.StorageType {
++func (srv *Server) MountSyscallShift(c Instance, args *MountArgs) idmap.StorageType {
+ 	if util.IsTrue(c.ExpandedConfig()["security.syscalls.intercept.mount.shift"]) {
+ 		diskIdmap, err := c.DiskIdmap()
+ 		if err != nil {
+@@ -2555,7 +2575,15 @@ func (srv *Server) MountSyscallShift(c Instance, path string, fsType string) idm
+ 		}
+ 
+ 		if diskIdmap == nil {
+-			return c.IdmappedStorage(path, fsType)
++			// Only ever check a source that exists in the instance, never a path of the host.
++			source, err := mountSyscallSource(fmt.Sprintf("/proc/%d/root", args.pid), args.source)
++			if err != nil {
++				return idmap.StorageTypeNone
++			}
++
++			defer logger.WarnOnError(source.Close, "Failed to close mount source")
++
++			return c.IdmappedStorage(fmt.Sprintf("/proc/self/fd/%d", source.Fd()), args.fstype)
+ 		}
+ 	}
+ 
+diff --git a/internal/server/seccomp/seccomp_test.go b/internal/server/seccomp/seccomp_test.go
+index e309ca2f29..f11d81be67 100644
+--- a/internal/server/seccomp/seccomp_test.go
++++ b/internal/server/seccomp/seccomp_test.go
+@@ -4,6 +4,9 @@ package seccomp
+ 
+ import (
+ 	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
+ 	"testing"
+ )
+ 
+@@ -18,3 +21,49 @@ func TestMountFlagsToOpts(t *testing.T) {
+ 		t.Fatal(fmt.Errorf("Mount options parsing failed with invalid option string: %s", opts))
+ 	}
+ }
++
++func TestMountSyscallSource(t *testing.T) {
++	root, err := filepath.EvalSymlinks(t.TempDir())
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	// A file that exists in the root, and one that only exists outside of it.
++	inside := filepath.Join(root, "disk")
++	outside := filepath.Join(t.TempDir(), "host-disk")
++	for _, path := range []string{inside, outside} {
++		err = os.WriteFile(path, nil, 0o600)
++		if err != nil {
++			t.Fatal(err)
++		}
++	}
++
++	dotDot := strings.Repeat("../", strings.Count(root, "/")) + outside
++	for name, target := range map[string]string{"link": "/disk", "absolute": outside, "relative": dotDot} {
++		err = os.Symlink(target, filepath.Join(root, name))
++		if err != nil {
++			t.Fatal(err)
++		}
++	}
++
++	for _, source := range []string{"/disk", "disk", "/../disk", "/link"} {
++		f, err := mountSyscallSource(root, source)
++		if err != nil {
++			t.Fatalf("Failed to open source %q: %v", source, err)
++		}
++
++		path, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd()))
++		_ = f.Close()
++		if err != nil || path != inside {
++			t.Fatalf("Source %q resolved to %q: %v", source, path, err)
++		}
++	}
++
++	for _, source := range []string{outside, dotDot, "/absolute", "/relative", "/missing"} {
++		f, err := mountSyscallSource(root, source)
++		if err == nil {
++			_ = f.Close()
++			t.Fatalf("Source %q was found outside of the root", source)
++		}
++	}
++}

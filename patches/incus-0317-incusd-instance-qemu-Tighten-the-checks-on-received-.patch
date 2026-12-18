@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:30:34 -0500
+Subject: [PATCH] incusd/instance/qemu: Tighten the checks on received boot
+ states
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 36ae18f8c3b47a44eac8af94eba36139f20b2aed)
+---
+ .../instance/drivers/driver_qemu_stateful.go  | 62 ++++++++++++++++---
+ 1 file changed, 54 insertions(+), 8 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_qemu_stateful.go b/internal/server/instance/drivers/driver_qemu_stateful.go
+index 43a2181442..3c32fd2151 100644
+--- a/internal/server/instance/drivers/driver_qemu_stateful.go
++++ b/internal/server/instance/drivers/driver_qemu_stateful.go
+@@ -8,6 +8,7 @@ import (
+ 	"strings"
+ 
+ 	"github.com/lxc/incus/v7/internal/server/instance/drivers/qemudefault"
++	"github.com/lxc/incus/v7/shared/osarch"
+ 	"github.com/lxc/incus/v7/shared/util"
+ )
+ 
+@@ -31,6 +32,9 @@ type qemuBootState struct {
+ 
+ var qemuBootStateVersion = 1
+ 
++// qemuBootStateMaxCPUs is the highest value accepted for each level of a boot state CPU topology.
++const qemuBootStateMaxCPUs = 4096
++
+ func (bs *qemuBootState) getSCSIQueues() int {
+ 	if bs.Version < 1 {
+ 		return 1
+@@ -74,6 +78,25 @@ func (d *qemu) getBootState() (*qemuBootState, error) {
+ 		return nil, errors.New("Received VM state is newer than what this server supports")
+ 	}
+ 
++	// Refuse values that no start records and that the QEMU configuration can't be generated from.
++	if bs.MaxCPUs < 0 {
++		return nil, errors.New("Invalid CPU count in the boot state")
++	}
++
++	if bs.CPUTopology != nil {
++		// The upper bound keeps the vCPU count from wrapping around.
++		for _, value := range []int{bs.CPUTopology.Sockets, bs.CPUTopology.Cores, bs.CPUTopology.Threads} {
++			if value <= 0 || value > qemuBootStateMaxCPUs {
++				return nil, errors.New("Invalid CPU topology in the boot state")
++			}
++		}
++
++		// Pins are always recorded along with their NUMA nodes.
++		if bs.CPUTopology.VCPUs != nil && len(bs.CPUTopology.Nodes) == 0 {
++			return nil, errors.New("Invalid CPU pinning in the boot state")
++		}
++	}
++
+ 	return &bs, nil
+ }
+ 
+@@ -89,24 +112,42 @@ func (d *qemu) checkBootStateLimits(bs *qemuBootState) error {
+ 	}
+ 
+ 	if bs.CPUType != "" {
++		// Track the last mention of each flag.
++		flags := map[string]string{}
+ 		for _, token := range strings.Split(bs.CPUType, ",") {
+ 			if !qemuCPUTokenRegex.MatchString(token) {
+ 				return fmt.Errorf("Invalid CPU type %q in the boot state", bs.CPUType)
+ 			}
++
++			name, _, _ := strings.Cut(strings.TrimLeft(token, "+-"), "=")
++			flags[name] = token
++		}
++
++		// Nested virtualization must be left turned off the way cpuType does it.
++		if d.architecture == osarch.ARCH_64BIT_INTEL_X86 && util.IsFalse(d.expandedConfig["security.nesting"]) && (flags["svm"] != "-svm" || flags["vmx"] != "-vmx") {
++			return fmt.Errorf("Boot state CPU type %q doesn't turn off nested virtualization", bs.CPUType)
+ 		}
+ 	}
+ 
++	topology, err := d.cpuTopology()
++	if err != nil {
++		return err
++	}
++
++	cpuLimit := topology.Sockets * topology.Cores * topology.Threads
++	cpuCount := cpuLimit
++
+ 	if bs.CPUTopology != nil {
+-		topology, err := d.cpuTopology()
+-		if err != nil {
+-			return err
++		// Pins are host specific, they can only be used once start has re-computed them from the configuration.
++		if bs.CPUTopology.VCPUs != nil && (bs.CPUTopology.Explicit || topology.VCPUs == nil) {
++			return errors.New("Boot state CPU pinning doesn't match the configuration")
+ 		}
+ 
+-		limit := topology.Sockets * topology.Cores * topology.Threads
+-		count := bs.CPUTopology.Sockets * bs.CPUTopology.Cores * bs.CPUTopology.Threads
+-		if count != limit {
+-			return fmt.Errorf("Boot state CPU count %d doesn't match the limit of %d", count, limit)
+-		}
++		cpuCount = bs.CPUTopology.Sockets * bs.CPUTopology.Cores * bs.CPUTopology.Threads
++	}
++
++	if cpuCount != cpuLimit {
++		return fmt.Errorf("Boot state CPU count %d doesn't match the limit of %d", cpuCount, cpuLimit)
+ 	}
+ 
+ 	if bs.MemoryTopology != nil {
+@@ -127,6 +168,11 @@ func (d *qemu) checkBootStateLimits(bs *qemuBootState) error {
+ 			}
+ 
+ 			total += extra
++
++			// Positive sizes only add up to a negative one by wrapping around.
++			if total < 0 {
++				return errors.New("Invalid hotplugged memory size in the boot state")
++			}
+ 		}
+ 
+ 		if bs.MemoryTopology.Base <= 0 || total > limit {

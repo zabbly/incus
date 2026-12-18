@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:39:30 -0500
+Subject: [PATCH] incus-agent: Create templated files as private
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 5f77247c3d8cf3484e7e4a0167037b65b0ff6dc6)
+---
+ cmd/incus-agent/templates.go | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/cmd/incus-agent/templates.go b/cmd/incus-agent/templates.go
+index 9fa68a3ec8..c60a243ca7 100644
+--- a/cmd/incus-agent/templates.go
++++ b/cmd/incus-agent/templates.go
+@@ -125,8 +125,8 @@ func templatesApply(path string) ([]string, error) {
+ 					fileMode = os.FileMode(mode) & os.ModePerm
+ 				}
+ 
+-				// Create the file itself.
+-				w, err = dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
++				// Create the file itself, private until its ownership and mode are set.
++				w, err = dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+ 				if err != nil {
+ 					return err
+ 				}

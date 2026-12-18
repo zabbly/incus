@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:02:55 -0500
+Subject: [PATCH] incusd/network/ovn: Refuse to join a transit switch created
+ for other values
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 2cf287697887533d29306b4e84e373d84ec35245)
+---
+ internal/server/network/driver_ovn.go         | 19 ++++++++++++++++---
+ .../server/network/ovn/ovn_icnb_actions.go    | 15 ++++++++++++++-
+ 2 files changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index 24533df96b..7a5edaa90c 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -9085,12 +9085,25 @@ func (n *ovn) remotePeerCreate(peer api.NetworkPeersPost) error {
+ 		pattern = "ts-incus-{{ integrationName }}-{{ projectName }}-{{ networkName }}"
+ 	}
+ 
+-	tsNameRendered, err := internalUtil.RenderTemplate(pattern, pongo2.Context{
++	tsValues := map[string]string{
+ 		"projectName":     n.project,
+ 		"networkName":     n.name,
+ 		"integrationName": integration.Name,
+ 		"peerName":        peer.Name,
+-	})
++	}
++
++	// Different values can render to the same name, so keep track of those the pattern uses.
++	tsContext := pongo2.Context{}
++	tsOrigin := map[string]string{}
++	for k, v := range tsValues {
++		tsContext[k] = v
++
++		if strings.Contains(pattern, k) {
++			tsOrigin[k] = v
++		}
++	}
++
++	tsNameRendered, err := internalUtil.RenderTemplate(pattern, tsContext)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -9124,7 +9137,7 @@ func (n *ovn) remotePeerCreate(peer api.NetworkPeersPost) error {
+ 	}
+ 
+ 	// Create the transit switch if it doesn't exist already.
+-	err = icnb.CreateTransitSwitch(ctx, string(tsName), true)
++	err = icnb.CreateTransitSwitch(ctx, string(tsName), tsOrigin, true)
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/internal/server/network/ovn/ovn_icnb_actions.go b/internal/server/network/ovn/ovn_icnb_actions.go
+index 8a466a8f9c..d4834dc777 100644
+--- a/internal/server/network/ovn/ovn_icnb_actions.go
++++ b/internal/server/network/ovn/ovn_icnb_actions.go
+@@ -18,7 +18,8 @@ import (
+ )
+ 
+ // CreateTransitSwitch creates a new managed transit switch.
+-func (o *ICNB) CreateTransitSwitch(ctx context.Context, name string, mayExist bool) error {
++// The origin is what the name was derived from, an existing switch is only accepted if it doesn't record another.
++func (o *ICNB) CreateTransitSwitch(ctx context.Context, name string, origin map[string]string, mayExist bool) error {
+ 	// Look for an existing transit switch.
+ 	transitSwitch := ovnICNB.TransitSwitch{
+ 		Name: name,
+@@ -35,6 +36,14 @@ func (o *ICNB) CreateTransitSwitch(ctx context.Context, name string, mayExist bo
+ 			return ErrExists
+ 		}
+ 
++		// Switches created by older versions don't record their origin.
++		for k, v := range origin {
++			current, ok := transitSwitch.ExternalIDs["incus-origin-"+k]
++			if ok && current != v {
++				return fmt.Errorf("Transit switch %q already exists with a different origin", name)
++			}
++		}
++
+ 		return nil
+ 	}
+ 
+@@ -53,6 +62,10 @@ func (o *ICNB) CreateTransitSwitch(ctx context.Context, name string, mayExist bo
+ 		"incus-subnet-ipv6": fmt.Sprintf("fd42:%x:%x:%x::/64", rand.Intn(65535), rand.Intn(65535), rand.Intn(65535)),
+ 	}
+ 
++	for k, v := range origin {
++		transitSwitch.ExternalIDs["incus-origin-"+k] = v
++	}
++
+ 	// Create the switch.
+ 	ops, err := o.client.Create(&transitSwitch)
+ 	if err != nil {

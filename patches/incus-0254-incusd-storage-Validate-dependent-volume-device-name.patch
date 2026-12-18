@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:36:43 -0500
+Subject: [PATCH] incusd/storage: Validate dependent volume device names on
+ backup import
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Also end tar's options before the unpack prefix.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 129878998e2baad8e597faaa42a145239211162e)
+---
+ internal/server/storage/backend.go       | 6 ++++++
+ internal/server/storage/drivers/utils.go | 4 ++--
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index 1e54c1108b..6413aa4e66 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -10377,6 +10377,12 @@ func (b *backend) createDependentVolumesFromBackup(srcBackup backup.Info, srcDat
+ 			continue
+ 		}
+ 
++		// Validate the device name to avoid path traversal when used as a path segment.
++		err = validate.IsDeviceName(devName)
++		if err != nil {
++			return fmt.Errorf("Invalid dependent volume device name: %w", err)
++		}
++
+ 		volName, _ := internalInstance.SplitVolumeSource(dev["source"])
+ 		devKey := fmt.Sprintf("%s/%s", dev["pool"], volName)
+ 		devicesMap[devKey] = devName
+diff --git a/internal/server/storage/drivers/utils.go b/internal/server/storage/drivers/utils.go
+index d397c35336..f9d15e7bc2 100644
+--- a/internal/server/storage/drivers/utils.go
++++ b/internal/server/storage/drivers/utils.go
+@@ -1277,8 +1277,8 @@ func UnpackVolume(d Driver, vol Volume, r io.ReadSeeker, tarArgs []string, unpac
+ 			args = append(args, fmt.Sprintf("--strip-components=%d", len(srcParts)))
+ 		}
+ 
+-		// Directory to unpack comes after other options.
+-		args = append(args, srcPrefix)
++		// Directory to unpack comes after other options and must not be parsed as one.
++		args = append(args, "--", srcPrefix)
+ 
+ 		// Extract filesystem volume.
+ 		d.Logger().Debug(fmt.Sprintf("Unpacking %s filesystem volume", volTypeName), logger.Ctx{"source": srcPrefix, "target": mountPath, "args": fmt.Sprintf("%+v", args)})

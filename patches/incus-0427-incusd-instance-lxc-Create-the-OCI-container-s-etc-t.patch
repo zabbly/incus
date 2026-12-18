@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:53:57 -0500
+Subject: [PATCH] incusd/instance/lxc: Create the OCI container's /etc through
+ the rootfs root
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b278ed4b725433217061c419306d7220e5a92c99)
+---
+ .../server/instance/drivers/driver_lxc.go     | 30 ++++++++++++-------
+ 1 file changed, 20 insertions(+), 10 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 7ca2579de9..29fce26cd8 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -2760,14 +2760,16 @@ func (d *lxc) startCommon() (string, []func() error, error) {
+ 			lxcMounts = append(lxcMounts, destination)
+ 		}
+ 
++		// Confine rootfs lookups to the rootfs to avoid following image-planted symlinks.
++		rootfsRoot, err := os.OpenRoot(d.RootfsPath())
++		if err != nil {
++			return "", nil, err
++		}
++
++		defer logger.WarnOnError(rootfsRoot.Close, "Failed to close rootfs root")
++
+ 		// Mount /run as a tmpfs if it isn't already mounted and the image's /run is empty.
+ 		if !slices.Contains(lxcMounts, "/run") {
+-			// Confine the check to the rootfs to avoid following image-planted symlinks.
+-			rootfsRoot, err := os.OpenRoot(d.RootfsPath())
+-			if err != nil {
+-				return "", nil, err
+-			}
+-
+ 			runEmpty := true
+ 			runDir, err := rootfsRoot.Open("run")
+ 			if err == nil {
+@@ -2777,8 +2779,6 @@ func (d *lxc) startCommon() (string, []func() error, error) {
+ 				_ = runDir.Close()
+ 			}
+ 
+-			_ = rootfsRoot.Close()
+-
+ 			if runEmpty {
+ 				err = lxcSetConfigItem(cc, "lxc.mount.entry", "none run tmpfs mode=755,optional")
+ 				if err != nil {
+@@ -2801,11 +2801,21 @@ func (d *lxc) startCommon() (string, []func() error, error) {
+ 			return "", nil, err
+ 		}
+ 
+-		err = os.MkdirAll(filepath.Join(d.RootfsPath(), "etc"), 0o755)
+-		if err != nil && !os.IsExist(err) {
++		err = rootfsRoot.Mkdir("etc", 0o755)
++		if err != nil && !errors.Is(err, fs.ErrExist) {
++			return "", nil, err
++		}
++
++		// Refuse an image-planted /etc that isn't a directory.
++		etcInfo, err := rootfsRoot.Lstat("etc")
++		if err != nil {
+ 			return "", nil, err
+ 		}
+ 
++		if !etcInfo.IsDir() {
++			return "", nil, errors.New("Invalid OCI container: /etc isn't a directory")
++		}
++
+ 		err = instRoot.WriteFile("network/hosts", fmt.Appendf(nil, `127.0.0.1   localhost
+ 127.0.1.1   %s
+ 

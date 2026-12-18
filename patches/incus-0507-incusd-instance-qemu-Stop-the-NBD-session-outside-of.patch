@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:27:48 -0500
+Subject: [PATCH] incusd/instance/qemu: Stop the NBD session outside of the
+ shared lock
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 7bc748d243be303385c2b965af380e095349bdf5)
+---
+ internal/server/instance/drivers/driver_qemu.go | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 9125d9dadb..843dded4d0 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -13466,19 +13466,23 @@ var (
+ // when no connections are left.
+ func (d *qemu) releaseNBDSession() {
+ 	nbdSessionsMu.Lock()
+-	defer nbdSessionsMu.Unlock()
+ 
+ 	session := nbdSessions[d.id]
+ 	if session == nil {
++		nbdSessionsMu.Unlock()
+ 		return
+ 	}
+ 
+ 	session.connections--
+ 	if session.connections > 0 {
++		nbdSessionsMu.Unlock()
+ 		return
+ 	}
+ 
+ 	delete(nbdSessions, d.id)
++	nbdSessionsMu.Unlock()
++
++	// Stop without the shared lock as QEMU can be slow to respond.
+ 	session.stop()
+ }
+ 

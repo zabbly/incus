@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Sat, 12 Dec 2026 14:43:23 -0500
+Subject: [PATCH] incusd/project: Fix restricted.containers.interception=full
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit c9822391f5c289cb3825a1f6c32e5a7548603f5a)
+---
+ cmd/incusd/api_project.go                   |  1 +
+ doc/config_options.txt                      |  1 +
+ internal/server/metadata/configuration.json |  2 +-
+ internal/server/project/permissions.go      | 11 +++++++++--
+ 4 files changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/cmd/incusd/api_project.go b/cmd/incusd/api_project.go
+index 33b3d877fd..2c2da4d8f1 100644
+--- a/cmd/incusd/api_project.go
++++ b/cmd/incusd/api_project.go
+@@ -1933,6 +1933,7 @@ func projectValidateConfig(s *state.State, config map[string]string) error {
+ 		// Possible values are `allow`, `block`, or `full`.
+ 		// When set to `allow`, interception options that are usually safe are allowed.
+ 		// File system mounting remains blocked.
++		// When set to `full`, all interception options are allowed.
+ 		// ---
+ 		//  type: string
+ 		//  defaultdesc: `block`
+diff --git a/doc/config_options.txt b/doc/config_options.txt
+index e54a7ab19a..bf775eff8c 100644
+--- a/doc/config_options.txt
++++ b/doc/config_options.txt
+@@ -5160,6 +5160,7 @@ When set to `allow`, this option allows targeting of cluster members (either dir
+ Possible values are `allow`, `block`, or `full`.
+ When set to `allow`, interception options that are usually safe are allowed.
+ File system mounting remains blocked.
++When set to `full`, all interception options are allowed.
+ ```
+ 
+ ```{config:option} restricted.containers.lowlevel project-restricted
+diff --git a/internal/server/metadata/configuration.json b/internal/server/metadata/configuration.json
+index b137ace9c4..2c78214c09 100644
+--- a/internal/server/metadata/configuration.json
++++ b/internal/server/metadata/configuration.json
+@@ -5779,7 +5779,7 @@
+ 					{
+ 						"restricted.containers.interception": {
+ 							"defaultdesc": "`block`",
+-							"longdesc": "Possible values are `allow`, `block`, or `full`.\nWhen set to `allow`, interception options that are usually safe are allowed.\nFile system mounting remains blocked.",
++							"longdesc": "Possible values are `allow`, `block`, or `full`.\nWhen set to `allow`, interception options that are usually safe are allowed.\nFile system mounting remains blocked.\nWhen set to `full`, all interception options are allowed.",
+ 							"shortdesc": "Whether to prevent using system call interception options",
+ 							"type": "string"
+ 						}
+diff --git a/internal/server/project/permissions.go b/internal/server/project/permissions.go
+index bf173a6cc6..84a0da2620 100644
+--- a/internal/server/project/permissions.go
++++ b/internal/server/project/permissions.go
+@@ -854,6 +854,7 @@ func checkRestrictions(project api.Project, instances []api.Instance, profiles [
+ 	devicesChecks := map[string]func(value map[string]string) error{}
+ 
+ 	allowContainerLowLevel := false
++	allowContainerInterception := false
+ 	allowVMLowLevel := false
+ 	blockVMNesting := false
+ 	requireIsolated := false
+@@ -872,11 +873,15 @@ func checkRestrictions(project api.Project, instances []api.Instance, profiles [
+ 
+ 		switch restrictionKey {
+ 		case "restricted.containers.interception":
++			if restrictionValue == "full" {
++				allowContainerInterception = true
++			}
++
+ 			for _, key := range allowableIntercept {
+ 				containerConfigChecks[key] = func(instanceValue string) error {
+ 					disabled := util.IsFalseOrEmpty(instanceValue)
+ 
+-					if restrictionValue != "allow" && !disabled {
++					if restrictionValue != "allow" && restrictionValue != "full" && !disabled {
+ 						return errors.New("Container syscall interception is forbidden")
+ 					}
+ 
+@@ -1151,7 +1156,9 @@ func checkRestrictions(project api.Project, instances []api.Instance, profiles [
+ 				continue
+ 			}
+ 
+-			if isContainerOrProfile && !allowContainerLowLevel && isContainerLowLevelOptionForbidden(key) {
++			// All of the interception options come with "full".
++			intercept := allowContainerInterception && strings.HasPrefix(key, "security.syscalls.intercept")
++			if isContainerOrProfile && !allowContainerLowLevel && !intercept && isContainerLowLevelOptionForbidden(key) {
+ 				return fmt.Errorf("Use of low-level config %q on %s %q of project %q is forbidden", key, entityTypeLabel, entityName, project.Name)
+ 			}
+ 

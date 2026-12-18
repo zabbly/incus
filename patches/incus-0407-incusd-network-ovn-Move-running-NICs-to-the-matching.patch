@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:48:31 -0500
+Subject: [PATCH] incusd/network/ovn: Move running NICs to the matching ACL
+ port groups on default action change
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 0596564c80648ec9f8a71f8569eb9a82a460e71b)
+---
+ internal/server/network/driver_ovn.go | 38 +++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index a09a7ca382..869a64cc45 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -5654,6 +5654,44 @@ func (n *ovn) Update(newNetwork api.NetworkPut, targetNode string, clientType re
+ 
+ 						n.logger.Debug("Set NIC default rule", logger.Ctx{"port": instancePortName, "ingressAction": ingressAction, "ingressLogged": ingressLogged, "egressAction": egressAction, "egressLogged": egressLogged})
+ 					}
++
++					// Move the NIC port to the ACL port groups matching its new default actions.
++					if defaultRuleChange {
++						portACLs := slices.Clone(nicACLs)
++						for _, newACL := range newACLs {
++							// The added ACLs have been scheduled above.
++							if !slices.Contains(portACLs, newACL) && !slices.Contains(addedACLs, newACL) {
++								portACLs = append(portACLs, newACL)
++							}
++						}
++
++						for _, portACL := range portACLs {
++							aclID, found := aclNameIDs[portACL]
++							if !found {
++								return fmt.Errorf("Cannot find security ACL ID for %q", portACL)
++							}
++
++							directionalPortGroups := acl.OVNACLDirectionalPortGroups(aclID)
++
++							if ingressAction == "allow" {
++								acl.OVNPortGroupInstanceNICSchedule(portUUID, addChangeSet, directionalPortGroups.IngressReversed)
++								acl.OVNPortGroupInstanceNICSchedule(portUUID, removeChangeSet, directionalPortGroups.Ingress)
++							} else {
++								acl.OVNPortGroupInstanceNICSchedule(portUUID, addChangeSet, directionalPortGroups.Ingress)
++								acl.OVNPortGroupInstanceNICSchedule(portUUID, removeChangeSet, directionalPortGroups.IngressReversed)
++							}
++
++							if egressAction == "allow" {
++								acl.OVNPortGroupInstanceNICSchedule(portUUID, addChangeSet, directionalPortGroups.EgressReversed)
++								acl.OVNPortGroupInstanceNICSchedule(portUUID, removeChangeSet, directionalPortGroups.Egress)
++							} else {
++								acl.OVNPortGroupInstanceNICSchedule(portUUID, addChangeSet, directionalPortGroups.Egress)
++								acl.OVNPortGroupInstanceNICSchedule(portUUID, removeChangeSet, directionalPortGroups.EgressReversed)
++							}
++
++							n.logger.Debug("Scheduled logical port for ACL port group move", logger.Ctx{"networkACL": portACL, "port": instancePortName, "ingressAction": ingressAction, "egressAction": egressAction})
++						}
++					}
+ 				}
+ 			}
+ 

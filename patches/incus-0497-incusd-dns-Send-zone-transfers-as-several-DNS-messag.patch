@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:39:38 -0500
+Subject: [PATCH] incusd/dns: Send zone transfers as several DNS messages
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 01cef007fa260605cd0021af097ff35afc5ed226)
+---
+ internal/server/dns/handler.go | 46 +++++++++++++++++++++++++++++-----
+ 1 file changed, 40 insertions(+), 6 deletions(-)
+
+diff --git a/internal/server/dns/handler.go b/internal/server/dns/handler.go
+index a8c007b8e7..4a2769db67 100644
+--- a/internal/server/dns/handler.go
++++ b/internal/server/dns/handler.go
+@@ -12,6 +12,9 @@ import (
+ 	"github.com/lxc/incus/v7/shared/logger"
+ )
+ 
++// transferMessageSize leaves room below dns.MaxMsgSize for the header, question and TSIG.
++const transferMessageSize = 32 * 1024
++
+ type dnsHandler struct {
+ 	server *Server
+ }
+@@ -104,6 +107,10 @@ func (d dnsHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
+ 		return
+ 	}
+ 
++	// Spread the records over as many messages as needed.
++	messages := []*dns.Msg{m}
++	size := 0
++
+ 	zoneRR := dns.NewZoneParser(strings.NewReader(zone.Content), "", "")
+ 	for {
+ 		rr, ok := zoneRR.Next()
+@@ -125,17 +132,44 @@ func (d dnsHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
+ 			break
+ 		}
+ 
++		// Start a new message when this one is full.
++		rrSize := dns.Len(rr)
++		if len(m.Answer) > 0 && size+rrSize > transferMessageSize {
++			m = &dns.Msg{}
++			m.SetReply(r)
++			m.Authoritative = true
++
++			messages = append(messages, m)
++			size = 0
++		}
++
+ 		m.Answer = append(m.Answer, rr)
++		size += rrSize
+ 	}
+ 
+-	tsig := r.IsTsig()
+-	if tsig != nil && w.TsigStatus() == nil {
+-		m.SetTsig(tsig.Hdr.Name, tsig.Algorithm, 300, time.Now().Unix())
++	// Only TCP can carry several messages, have UDP clients retry over it.
++	_, isUDP := w.RemoteAddr().(*net.UDPAddr)
++	if isUDP && len(messages) > 1 {
++		messages = messages[:1]
++		messages[0].Answer = nil
++		messages[0].Truncated = true
+ 	}
+ 
+-	err = w.WriteMsg(m)
+-	if err != nil {
+-		logger.Error("Unable to write message", logger.Ctx{"err": err})
++	tsig := r.IsTsig()
++	for _, m := range messages {
++		if tsig != nil && w.TsigStatus() == nil {
++			m.SetTsig(tsig.Hdr.Name, tsig.Algorithm, 300, time.Now().Unix())
++		}
++
++		err = w.WriteMsg(m)
++		if err != nil {
++			logger.Error("Unable to write message", logger.Ctx{"err": err})
++
++			return
++		}
++
++		// Only the first message is signed with the full TSIG variables.
++		w.TsigTimersOnly(true)
+ 	}
+ }
+ 

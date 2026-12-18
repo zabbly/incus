@@ -1,0 +1,421 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:25:07 -0500
+Subject: [PATCH] incus-agent: Don't follow untrusted symlinks to share mount
+ targets
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 3c887968237ac18cb7aa80c6a0bab569bcce4a26)
+---
+ cmd/incus-agent/os_bsd_nondarwin.go |  36 ++++++
+ cmd/incus-agent/os_freebsd.go       |  17 ++-
+ cmd/incus-agent/os_linux.go         |  45 ++++---
+ cmd/incus-agent/os_netbsd.go        |  15 +--
+ internal/util/trusted_path.go       | 174 ++++++++++++++++++++++++++++
+ 5 files changed, 251 insertions(+), 36 deletions(-)
+ create mode 100644 internal/util/trusted_path.go
+
+diff --git a/cmd/incus-agent/os_bsd_nondarwin.go b/cmd/incus-agent/os_bsd_nondarwin.go
+index efd67277fe..3e990331bd 100644
+--- a/cmd/incus-agent/os_bsd_nondarwin.go
++++ b/cmd/incus-agent/os_bsd_nondarwin.go
+@@ -5,6 +5,7 @@ package main
+ import (
+ 	"context"
+ 	"errors"
++	"fmt"
+ 	"net"
+ 	"os"
+ 	"strings"
+@@ -13,7 +14,9 @@ import (
+ 
+ 	"golang.org/x/sys/unix"
+ 
++	internalUtil "github.com/lxc/incus/v7/internal/util"
+ 	"github.com/lxc/incus/v7/shared/api"
++	"github.com/lxc/incus/v7/shared/logger"
+ 	"github.com/lxc/incus/v7/shared/osarch"
+ 	"github.com/lxc/incus/v7/shared/subprocess"
+ )
+@@ -23,6 +26,39 @@ func osLoadModules() error {
+ 	return nil
+ }
+ 
++// prepareMountTarget creates the mount target and checks that no untrusted symlink leads to it.
++func prepareMountTarget(dst string) error {
++	root, err := os.OpenRoot("/")
++	if err != nil {
++		return err
++	}
++
++	defer logger.WarnOnError(root.Close, "Failed to close root directory")
++
++	dir, err := internalUtil.OpenTrustedDir(root, dst, 0, 0)
++	if err != nil {
++		return fmt.Errorf("Failed to open mount target %q: %w", dst, err)
++	}
++
++	defer logger.WarnOnError(dir.Close, "Failed to close mount target")
++
++	dirInfo, err := dir.Stat(".")
++	if err != nil {
++		return err
++	}
++
++	dstInfo, err := os.Stat(dst)
++	if err != nil {
++		return err
++	}
++
++	if !os.SameFile(dirInfo, dstInfo) {
++		return fmt.Errorf("Mount target %q changed while being opened", dst)
++	}
++
++	return nil
++}
++
+ // isMountPoint returns true if path is a mount point.
+ func isMountPoint(path string) bool {
+ 	// Get the stat details.
+diff --git a/cmd/incus-agent/os_freebsd.go b/cmd/incus-agent/os_freebsd.go
+index 8de8255b48..ad177eb3c7 100644
+--- a/cmd/incus-agent/os_freebsd.go
++++ b/cmd/incus-agent/os_freebsd.go
+@@ -5,7 +5,6 @@ package main
+ import (
+ 	"errors"
+ 	"fmt"
+-	"os"
+ 	"sort"
+ 	"strings"
+ 
+@@ -14,7 +13,6 @@ import (
+ 
+ 	"github.com/lxc/incus/v7/internal/server/metrics"
+ 	"github.com/lxc/incus/v7/shared/subprocess"
+-	"github.com/lxc/incus/v7/shared/util"
+ )
+ 
+ var (
+@@ -33,13 +31,12 @@ func osMountShared(src string, dst string, fstype string, opts []string) error {
+ 	}
+ 
+ 	// Check mount path.
+-	if !util.PathExists(dst) {
+-		// Create the mount path.
+-		err := os.MkdirAll(dst, 0o755)
+-		if err != nil {
+-			return fmt.Errorf("Failed to create mount target %q", dst)
+-		}
+-	} else if isMountPoint(dst) {
++	err := prepareMountTarget(dst)
++	if err != nil {
++		return err
++	}
++
++	if isMountPoint(dst) {
+ 		// Already mounted.
+ 		return nil
+ 	}
+@@ -49,7 +46,7 @@ func osMountShared(src string, dst string, fstype string, opts []string) error {
+ 		args = append(args, "-o", opt)
+ 	}
+ 
+-	_, err := subprocess.RunCommand("mount", args...)
++	_, err = subprocess.RunCommand("mount", args...)
+ 	return err
+ }
+ 
+diff --git a/cmd/incus-agent/os_linux.go b/cmd/incus-agent/os_linux.go
+index 3cda6728ce..1481857eb9 100644
+--- a/cmd/incus-agent/os_linux.go
++++ b/cmd/incus-agent/os_linux.go
+@@ -29,6 +29,7 @@ import (
+ 	deviceConfig "github.com/lxc/incus/v7/internal/server/device/config"
+ 	"github.com/lxc/incus/v7/internal/server/ip"
+ 	"github.com/lxc/incus/v7/internal/server/metrics"
++	internalUtil "github.com/lxc/incus/v7/internal/util"
+ 	"github.com/lxc/incus/v7/internal/version"
+ 	"github.com/lxc/incus/v7/shared/api"
+ 	"github.com/lxc/incus/v7/shared/logger"
+@@ -101,30 +102,40 @@ func osLoadModules() error {
+ }
+ 
+ func osMountShared(src string, dst string, fstype string, opts []string) error {
+-	// Convert relative mounts to absolute from / otherwise dir creation fails or mount fails.
+-	if !strings.HasPrefix(dst, "/") {
+-		dst = fmt.Sprintf("/%s", dst)
++	root, err := os.OpenRoot("/")
++	if err != nil {
++		return err
+ 	}
+ 
+-	// Check mount path.
+-	if !util.PathExists(dst) {
+-		// Create the mount path.
+-		err := os.MkdirAll(dst, 0o755)
+-		if err != nil {
+-			return fmt.Errorf("Failed to create mount target %q", dst)
+-		}
+-	} else if linux.IsMountPoint(dst) {
++	defer logger.WarnOnError(root.Close, "Failed to close root directory")
++
++	// Resolve the mount path only once as unprivileged users may control part of it.
++	dir, err := internalUtil.OpenTrustedDir(root, dst, 0, 0)
++	if err != nil {
++		return fmt.Errorf("Failed to open mount target %q: %w", dst, err)
++	}
++
++	defer logger.WarnOnError(dir.Close, "Failed to close mount target")
++
++	target, err := dir.Open(".")
++	if err != nil {
++		return fmt.Errorf("Failed to open mount target %q: %w", dst, err)
++	}
++
++	defer logger.WarnOnError(target.Close, "Failed to close mount target")
++
++	// Use the opened directory from here on rather than its path.
++	targetPath := fmt.Sprintf("/proc/self/fd/%d", target.Fd())
++
++	if linux.IsMountPoint(targetPath) {
+ 		// Already mounted.
+ 		return nil
+ 	}
+ 
+-	args := []string{"-t", fstype, src, dst}
+-	for _, opt := range opts {
+-		args = append(args, "-o", opt)
+-	}
++	// Call mount directly as the mount command would resolve the path again.
++	flags, data := linux.ResolveMountOptions(opts)
+ 
+-	_, err := subprocess.RunCommand("mount", args...)
+-	return err
++	return unix.Mount(src, targetPath, fstype, flags, data)
+ }
+ 
+ func osUmount(src string, dst string, fstype string) error {
+diff --git a/cmd/incus-agent/os_netbsd.go b/cmd/incus-agent/os_netbsd.go
+index 788d256315..46eb56778a 100644
+--- a/cmd/incus-agent/os_netbsd.go
++++ b/cmd/incus-agent/os_netbsd.go
+@@ -5,7 +5,6 @@ package main
+ import (
+ 	"errors"
+ 	"fmt"
+-	"os"
+ 	"sort"
+ 	"strings"
+ 	"time"
+@@ -15,7 +14,6 @@ import (
+ 
+ 	"github.com/lxc/incus/v7/internal/server/metrics"
+ 	"github.com/lxc/incus/v7/shared/subprocess"
+-	"github.com/lxc/incus/v7/shared/util"
+ )
+ 
+ var (
+@@ -60,13 +58,12 @@ func osMountShared(src string, dst string, fstype string, opts []string) error {
+ 	}
+ 
+ 	// Check mount path.
+-	if !util.PathExists(dst) {
+-		// Create the mount path.
+-		err := os.MkdirAll(dst, 0o755)
+-		if err != nil {
+-			return fmt.Errorf("Failed to create mount target %q", dst)
+-		}
+-	} else if isMountPoint(dst) {
++	err := prepareMountTarget(dst)
++	if err != nil {
++		return err
++	}
++
++	if isMountPoint(dst) {
+ 		// Already mounted.
+ 		return nil
+ 	}
+diff --git a/internal/util/trusted_path.go b/internal/util/trusted_path.go
+new file mode 100644
+index 0000000000..5ecb84e6ea
+--- /dev/null
++++ b/internal/util/trusted_path.go
+@@ -0,0 +1,174 @@
++package util
++
++import (
++	"errors"
++	"fmt"
++	"io/fs"
++	"os"
++	"path/filepath"
++	"runtime"
++	"strings"
++
++	internalIO "github.com/lxc/incus/v7/internal/io"
++)
++
++// ErrUntrustedPath is returned when a path can't be resolved without trusting unprivileged users.
++var ErrUntrustedPath = errors.New("Untrusted path")
++
++// trustedDir is a directory opened during a trusted path walk.
++type trustedDir struct {
++	dir     *os.Root
++	trusted bool
++}
++
++// OpenTrustedDir opens the directory at path below root, creating what's missing as uid and gid.
++//
++// The path is walked one component at a time and symlinks are only followed for as long as
++// all the directories walked are owned by uid and can't be written to by anyone else.
++func OpenTrustedDir(root *os.Root, path string, uid int, gid int) (*os.Root, error) {
++	dir, _, err := openTrusted(root, path, uid, gid, false)
++
++	return dir, err
++}
++
++// OpenTrustedParent opens the directory holding the file at path below root and returns it with the file name.
++//
++// The path is resolved as with OpenTrustedDir, the file itself must be missing or a regular file.
++func OpenTrustedParent(root *os.Root, path string, uid int, gid int) (*os.Root, string, error) {
++	return openTrusted(root, path, uid, gid, true)
++}
++
++func openTrusted(root *os.Root, path string, uid int, gid int, file bool) (*os.Root, string, error) {
++	split := func(path string) []string {
++		return strings.FieldsFunc(filepath.ToSlash(path), func(r rune) bool { return r == '/' })
++	}
++
++	base, err := root.OpenRoot(".")
++	if err != nil {
++		return nil, "", err
++	}
++
++	// Keep the directories leading to the current one open to resolve "..".
++	// There is no owner information on Windows, so no symlink is followed there.
++	dirs := []trustedDir{{dir: base, trusted: runtime.GOOS != "windows"}}
++	defer func() {
++		for _, entry := range dirs {
++			_ = entry.dir.Close()
++		}
++	}()
++
++	pop := func(keep int) {
++		for len(dirs) > keep {
++			_ = dirs[len(dirs)-1].dir.Close()
++			dirs = dirs[:len(dirs)-1]
++		}
++	}
++
++	links := 0
++	pending := split(path)
++	for len(pending) > 0 {
++		cur := dirs[len(dirs)-1]
++		name := pending[0]
++		pending = pending[1:]
++
++		if name == "." {
++			continue
++		}
++
++		if name == ".." {
++			if len(dirs) == 1 {
++				return nil, "", fmt.Errorf("%w: path escapes from parent", ErrUntrustedPath)
++			}
++
++			pop(len(dirs) - 1)
++
++			continue
++		}
++
++		fi, err := cur.dir.Lstat(name)
++		if err != nil && !errors.Is(err, fs.ErrNotExist) {
++			return nil, "", err
++		}
++
++		if err == nil && fi.Mode()&fs.ModeSymlink != 0 {
++			if !cur.trusted {
++				return nil, "", fmt.Errorf("%w: Symlink %q is in a directory writable by unprivileged users", ErrUntrustedPath, name)
++			}
++
++			links++
++			if links > 40 {
++				return nil, "", fmt.Errorf("%w: Too many levels of symlinks", ErrUntrustedPath)
++			}
++
++			dest, err := cur.dir.Readlink(name)
++			if err != nil {
++				return nil, "", err
++			}
++
++			// Absolute symlinks restart from the root.
++			if filepath.IsAbs(dest) || strings.HasPrefix(dest, "/") {
++				pop(1)
++			}
++
++			pending = append(split(dest), pending...)
++
++			continue
++		}
++
++		// The last component is the file itself.
++		if file && len(pending) == 0 {
++			if err == nil && !fi.Mode().IsRegular() {
++				return nil, "", fmt.Errorf("%w: %q isn't a regular file", ErrUntrustedPath, name)
++			}
++
++			dirs = dirs[:len(dirs)-1]
++
++			return cur.dir, name, nil
++		}
++
++		if err != nil {
++			// Create the missing directory, then have it go through the same checks as any other.
++			err = cur.dir.Mkdir(name, 0o755)
++			if err == nil && (uid != 0 || gid != 0) {
++				err = cur.dir.Lchown(name, uid, gid)
++			}
++
++			if err != nil && !errors.Is(err, fs.ErrExist) {
++				return nil, "", err
++			}
++
++			pending = append([]string{name}, pending...)
++
++			continue
++		}
++
++		if !fi.IsDir() {
++			return nil, "", fmt.Errorf("%w: %q isn't a directory", ErrUntrustedPath, name)
++		}
++
++		next, err := cur.dir.OpenRoot(name)
++		if err != nil {
++			return nil, "", err
++		}
++
++		// Make sure that what got opened is what was checked.
++		nextInfo, err := next.Stat(".")
++		if err != nil || !os.SameFile(fi, nextInfo) {
++			_ = next.Close()
++
++			return nil, "", fmt.Errorf("%w: %q was replaced while being opened", ErrUntrustedPath, name)
++		}
++
++		mode, owner, _ := internalIO.GetOwnerMode(nextInfo)
++		dirs = append(dirs, trustedDir{dir: next, trusted: cur.trusted && owner == uid && mode.Perm()&0o022 == 0})
++	}
++
++	if file {
++		return nil, "", fmt.Errorf("%w: Not the path of a file", ErrUntrustedPath)
++	}
++
++	last := dirs[len(dirs)-1]
++	dirs = dirs[:len(dirs)-1]
++
++	return last.dir, "", nil
++}

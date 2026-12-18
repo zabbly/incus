@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:42:18 -0500
+Subject: [PATCH] incusd/network/ovn: Read the parent's record rather than load
+ the parent network on init
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit f024530d11980199ac205aa6660d02f991b323db)
+---
+ internal/server/network/driver_ovn.go | 22 ++++++++++++++++------
+ 1 file changed, 16 insertions(+), 6 deletions(-)
+
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index 40fa2fb550..8aae3aeed9 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -147,17 +147,27 @@ func (n *ovn) init(s *state.State, id int64, projectName string, netInfo *api.Ne
+ 		return err
+ 	}
+ 
+-	// Skip a self-referencing parent, validation rejects it and loading it would recurse forever.
++	// Skip a self-referencing parent, validation rejects it.
+ 	if s != nil && n.config["parent"] != "" && n.config["parent"] != n.name {
+-		parentNet, err := LoadByName(s, projectName, n.config["parent"])
++		var parentID int64
++		var parentInfo *api.Network
++
++		// Only read the record, loading the parent would recurse forever on a loop of parents.
++		err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
++			var err error
++
++			parentID, parentInfo, _, err = tx.GetNetworkInAnyState(ctx, projectName, n.config["parent"])
++
++			return err
++		})
+ 		if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+ 			return fmt.Errorf("Failed loading parent network %q: %w", n.config["parent"], err)
+ 		}
+ 
+-		if err == nil && parentNet.Type() == "ovn" {
+-			n.parentID = parentNet.ID()
+-			n.parentUplink = parentNet.Config()["network"]
+-			n.bgpNextHopConfig = parentNet.Config()
++		if err == nil && parentInfo.Type == "ovn" {
++			n.parentID = parentID
++			n.parentUplink = parentInfo.Config["network"]
++			n.bgpNextHopConfig = parentInfo.Config
+ 		}
+ 	}
+ 

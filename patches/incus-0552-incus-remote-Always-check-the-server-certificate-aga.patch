@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Thu, 3 Dec 2026 01:17:18 -0500
+Subject: [PATCH] incus/remote: Always check the server certificate against the
+ token
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+This addresses GHSA-9gmg-gmgj-437v (CVE-2026-135364)
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 74e6c6c60a14821a0c0d5b716fffee2f3528af5a)
+---
+ cmd/incus/remote.go | 78 +++++++++++++++++++++++++--------------------
+ 1 file changed, 43 insertions(+), 35 deletions(-)
+
+diff --git a/cmd/incus/remote.go b/cmd/incus/remote.go
+index c822e60caa..334033c31b 100644
+--- a/cmd/incus/remote.go
++++ b/cmd/incus/remote.go
+@@ -346,50 +346,53 @@ func (c *cmdRemoteAdd) addRemoteFromToken(addrs []string, server string, token s
+ 		KeepAlive: c.flagKeepAlive,
+ 	}
+ 
+-	_, err = conf.GetInstanceServer(server)
+-	if err != nil {
+-		var errs []error
+-		var addr string
+-		for _, addr = range addrs {
+-			certificate, err = localtls.GetRemoteCertificate(addr, c.global.conf.UserAgent)
+-			if err == nil {
+-				break
+-			}
++	// Check if the server is trusted without pinning its certificate.
++	certf := conf.ServerCertPath(server)
++	_ = os.Remove(certf)
+ 
+-			errs = append(errs, err)
+-		}
++	_, caErr := conf.GetInstanceServer(server)
+ 
+-		if len(errs) > 0 {
+-			return api.StatusErrorf(http.StatusServiceUnavailable, i18n.G("Unavailable remote server")+": %v", errors.Join(errs...))
++	// Always check the server certificate against the token.
++	var errs []error
++	var addr string
++	for _, addr = range addrs {
++		certificate, err = localtls.GetRemoteCertificate(addr, c.global.conf.UserAgent)
++		if err == nil {
++			break
+ 		}
+ 
+-		certDigest := localtls.CertFingerprint(certificate)
+-		if fingerprint != certDigest {
+-			return fmt.Errorf(i18n.G("Certificate fingerprint mismatch between certificate token and server %q"), addr)
+-		}
++		errs = append(errs, err)
++	}
+ 
+-		dnam := conf.ConfigPath("servercerts")
+-		err := os.MkdirAll(dnam, 0o750)
+-		if err != nil {
+-			return errors.New(i18n.G("Could not create server cert dir"))
+-		}
++	if certificate == nil {
++		return api.StatusErrorf(http.StatusServiceUnavailable, i18n.G("Unavailable remote server")+": %v", errors.Join(errs...))
++	}
+ 
+-		certf := conf.ServerCertPath(server)
++	certDigest := localtls.CertFingerprint(certificate)
++	if fingerprint != certDigest {
++		return fmt.Errorf(i18n.G("Certificate fingerprint mismatch between certificate token and server %q"), addr)
++	}
+ 
+-		certOut, err := os.Create(certf)
+-		if err != nil {
+-			return fmt.Errorf(i18n.G("Failed to create %q: %w"), certf, err)
+-		}
++	// Pin the certificate so the token can only be sent to that server.
++	dnam := conf.ConfigPath("servercerts")
++	err = os.MkdirAll(dnam, 0o750)
++	if err != nil {
++		return errors.New(i18n.G("Could not create server cert dir"))
++	}
+ 
+-		err = pem.Encode(certOut, &pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw})
+-		if err != nil {
+-			return fmt.Errorf(i18n.G("Failed to write server cert file %q: %w"), certf, err)
+-		}
++	certOut, err := os.Create(certf)
++	if err != nil {
++		return fmt.Errorf(i18n.G("Failed to create %q: %w"), certf, err)
++	}
+ 
+-		err = certOut.Close()
+-		if err != nil {
+-			return fmt.Errorf(i18n.G("Failed to close server cert file %q: %w"), certf, err)
+-		}
++	err = pem.Encode(certOut, &pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw})
++	if err != nil {
++		return fmt.Errorf(i18n.G("Failed to write server cert file %q: %w"), certf, err)
++	}
++
++	err = certOut.Close()
++	if err != nil {
++		return fmt.Errorf(i18n.G("Failed to close server cert file %q: %w"), certf, err)
+ 	}
+ 
+ 	d, err := conf.GetInstanceServer(server)
+@@ -406,6 +409,11 @@ func (c *cmdRemoteAdd) addRemoteFromToken(addrs []string, server string, token s
+ 		return fmt.Errorf(i18n.G("Failed to create certificate: %w"), err)
+ 	}
+ 
++	// Don't keep the pin for a server that's trusted without it.
++	if caErr == nil {
++		_ = os.Remove(certf)
++	}
++
+ 	// Handle project.
+ 	remote := conf.Remotes[server]
+ 	project, err := c.findProject(d, c.flagProject)

@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Sun, 6 Dec 2026 10:53:34 -0500
+Subject: [PATCH] incusd: Only accept the cluster joiner client type on the
+ local socket
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit de20518d5da39867a1b3b7899b8885c3e22832c2)
+---
+ cmd/incusd/api.go    | 4 ++++
+ cmd/incusd/daemon.go | 5 +++++
+ 2 files changed, 9 insertions(+)
+
+diff --git a/cmd/incusd/api.go b/cmd/incusd/api.go
+index faa788666e..ff6af3f13f 100644
+--- a/cmd/incusd/api.go
++++ b/cmd/incusd/api.go
+@@ -470,6 +470,10 @@ func isClusterInternal(r *http.Request) bool {
+ 	return r.Header.Get("User-Agent") == clusterRequest.UserAgentClient
+ }
+ 
++func isClusterJoiner(r *http.Request) bool {
++	return r.Header.Get("User-Agent") == clusterRequest.UserAgentJoiner
++}
++
+ type uiHTTPDir struct {
+ 	http.FileSystem
+ }
+diff --git a/cmd/incusd/daemon.go b/cmd/incusd/daemon.go
+index bf17eb14dd..7d6c4591e8 100644
+--- a/cmd/incusd/daemon.go
++++ b/cmd/incusd/daemon.go
+@@ -728,6 +728,11 @@ func (d *Daemon) Authenticate(w http.ResponseWriter, r *http.Request) (bool, str
+ 		return false, "", "", nil, errors.New("Cluster internal client isn't using trusted server certificate")
+ 	}
+ 
++	// Cluster joiner client coming from the network.
++	if isClusterJoiner(r) {
++		return false, "", "", nil, errors.New("Cluster joiner client isn't using the local socket")
++	}
++
+ 	// Bad query, no TLS found.
+ 	if r.TLS == nil {
+ 		return false, "", "", nil, errors.New("Bad/missing TLS on network query")

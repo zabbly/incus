@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:44:41 -0500
+Subject: [PATCH] incusd/instance/qemu: Record a CD eject against the current
+ devices
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit fc1a2d7aaacbccdd30b960d782dafbcbc35645d1)
+---
+ internal/server/instance/drivers/driver_qemu.go | 14 ++++++++++----
+ 1 file changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 60ffba35c6..610f3db1f7 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -7522,15 +7522,21 @@ func (d *qemu) detachDisk(name string) error {
+ 		return nil
+ 	}
+ 
+-	// Record the device as detached.
+-	d.localDevices[diskName]["attached"] = "false"
+-
++	// Record the device as detached (using the current devices as they may have changed during the detach).
+ 	return d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+-		devices, err := dbCluster.APIToDevices(d.localDevices.CloneNative())
++		devices, err := dbCluster.GetInstanceDevices(ctx, tx.Tx(), d.id)
+ 		if err != nil {
+ 			return err
+ 		}
+ 
++		// Nothing to record if the disk was removed or replaced in the meantime.
++		disk, ok := devices[diskName]
++		if !ok || disk.Type != dbCluster.TypeDisk || disk.Config["pool"] != config["pool"] || disk.Config["source"] != config["source"] {
++			return nil
++		}
++
++		disk.Config["attached"] = "false"
++
+ 		return dbCluster.UpdateInstanceDevices(ctx, tx.Tx(), int64(d.id), devices)
+ 	})
+ }

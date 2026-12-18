@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:49:40 -0500
+Subject: [PATCH] incusd/project: Check the project is still empty when
+ deleting it
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b6e258d64d8e2c145926826c7633a3011fd16b9a)
+---
+ cmd/incusd/api_project.go | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/cmd/incusd/api_project.go b/cmd/incusd/api_project.go
+index 8a8e7ef155..806f2fc3dc 100644
+--- a/cmd/incusd/api_project.go
++++ b/cmd/incusd/api_project.go
+@@ -1463,6 +1463,25 @@ func projectDelete(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
++		// Check again as entries may have been added since the project was last looked at.
++		project, err := cluster.GetProject(ctx, tx.Tx(), name)
++		if err != nil {
++			return fmt.Errorf("Fetch project %q: %w", name, err)
++		}
++
++		empty, err := projectIsEmpty(ctx, project, tx)
++		if err != nil {
++			return err
++		}
++
++		if !empty {
++			if force {
++				return api.StatusErrorf(http.StatusBadRequest, "Project couldn't be automatically emptied")
++			}
++
++			return errors.New("Only empty projects can be removed.")
++		}
++
+ 		return cluster.DeleteProject(ctx, tx.Tx(), name)
+ 	})
+ 	if err != nil {

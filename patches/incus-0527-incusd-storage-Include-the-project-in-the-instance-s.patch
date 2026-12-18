@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:46:01 -0500
+Subject: [PATCH] incusd/storage: Include the project in the instance snapshot
+ lock names
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 84015e8141cf93b8efd66afca60fbfb315b73ff4)
+---
+ internal/server/storage/backend.go | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index a9ba547a3d..effbea77ba 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -3714,7 +3714,7 @@ func (b *backend) CreateInstanceSnapshot(inst instance.Instance, src instance.In
+ 
+ 	// Lock this operation to ensure that the only one snapshot is made at the time.
+ 	// Other operations will wait for this one to finish.
+-	unlock, err := locking.Lock(context.TODO(), drivers.OperationLockName("CreateInstanceSnapshot", b.name, vol.Type(), contentType, src.Name()))
++	unlock, err := locking.Lock(context.TODO(), drivers.OperationLockName("CreateInstanceSnapshot", b.name, vol.Type(), contentType, project.Instance(src.Project().Name, src.Name())))
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -3977,7 +3977,7 @@ func (b *backend) DeleteInstanceSnapshot(inst instance.Instance, cleanupDependen
+ 
+ 	// Lock this operation to ensure only one snapshot is deleted at a time.
+ 	// Other operations will wait until this one completes.
+-	unlock, err := locking.Lock(context.TODO(), drivers.OperationLockName("DeleteInstanceSnapshot", b.name, vol.Type(), vol.ContentType(), parentName))
++	unlock, err := locking.Lock(context.TODO(), drivers.OperationLockName("DeleteInstanceSnapshot", b.name, vol.Type(), vol.ContentType(), parentStorageName))
+ 	if err != nil {
+ 		return err
+ 	}

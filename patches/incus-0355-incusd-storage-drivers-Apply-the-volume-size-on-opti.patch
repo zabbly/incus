@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:04:35 -0500
+Subject: [PATCH] incusd/storage/drivers: Apply the volume size on optimized
+ custom volume import
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit bc88e459faddea778bd9d985f46f92335ce4dac4)
+---
+ .../storage/drivers/driver_btrfs_volumes.go   |  8 ++++
+ .../storage/drivers/driver_zfs_utils.go       | 42 +++++++++++++++++++
+ .../storage/drivers/driver_zfs_volumes.go     | 13 ++++++
+ 3 files changed, 63 insertions(+)
+
+diff --git a/internal/server/storage/drivers/driver_btrfs_volumes.go b/internal/server/storage/drivers/driver_btrfs_volumes.go
+index c44e3f8231..afdebebbb2 100644
+--- a/internal/server/storage/drivers/driver_btrfs_volumes.go
++++ b/internal/server/storage/drivers/driver_btrfs_volumes.go
+@@ -458,6 +458,14 @@ func (d *btrfs) CreateVolumeFromBackup(vol Volume, srcBackup backup.Info, srcDat
+ 		}
+ 	}
+ 
++	// Apply the size limit (instances get theirs from the root disk once created).
++	if vol.volType == VolumeTypeCustom && vol.contentType == ContentTypeFS {
++		err = d.SetVolumeQuota(vol, vol.ConfigSize(), false, op)
++		if err != nil {
++			return nil, nil, err
++		}
++	}
++
+ 	reverter.Success()
+ 	return nil, revertHook, nil
+ }
+diff --git a/internal/server/storage/drivers/driver_zfs_utils.go b/internal/server/storage/drivers/driver_zfs_utils.go
+index e44df9417b..fc0470f198 100644
+--- a/internal/server/storage/drivers/driver_zfs_utils.go
++++ b/internal/server/storage/drivers/driver_zfs_utils.go
+@@ -9,6 +9,7 @@ import (
+ 	"os/exec"
+ 	"path/filepath"
+ 	"slices"
++	"strconv"
+ 	"strings"
+ 
+ 	"github.com/google/uuid"
+@@ -440,6 +441,47 @@ func (d *zfs) checkReceivedDataset(vol Volume) error {
+ 	return nil
+ }
+ 
++// checkReceivedVolumeSize makes sure that a received zvol isn't larger than the volume's configured size.
++func (d *zfs) checkReceivedVolumeSize(vol Volume) error {
++	sizeBytes, err := units.ParseByteSizeString(vol.ConfigSize())
++	if err != nil {
++		return err
++	}
++
++	// Read the properties directly, as the cache predates the receive.
++	dataset := d.dataset(vol, false)
++	output, err := subprocess.RunCommand("zfs", "get", "-H", "-p", "-o", "value", "volsize,volblocksize", dataset)
++	if err != nil {
++		return err
++	}
++
++	fields := strings.Fields(output)
++	if len(fields) != 2 {
++		return fmt.Errorf("Failed to get the size of received dataset %q", dataset)
++	}
++
++	volSize, err := strconv.ParseInt(fields[0], 10, 64)
++	if err != nil {
++		return err
++	}
++
++	blockSize, err := strconv.ParseInt(fields[1], 10, 64)
++	if err != nil {
++		return err
++	}
++
++	if blockSize <= 0 {
++		return fmt.Errorf("Invalid block size for received dataset %q", dataset)
++	}
++
++	// The source rounded the size up to its own block size.
++	if volSize > RoundAbove(blockSize, sizeBytes) {
++		return fmt.Errorf("Received dataset %q is larger than the volume size", dataset)
++	}
++
++	return nil
++}
++
+ func (d *zfs) receiveDataset(vol Volume, r io.Reader, tracker *ioprogress.ProgressTracker) error {
+ 	// Assemble zfs receive command.
+ 	args := []string{"receive", "-x", "mountpoint", "-F", "-u", d.dataset(vol, false)}
+diff --git a/internal/server/storage/drivers/driver_zfs_volumes.go b/internal/server/storage/drivers/driver_zfs_volumes.go
+index f3cf727808..90c68e15d9 100644
+--- a/internal/server/storage/drivers/driver_zfs_volumes.go
++++ b/internal/server/storage/drivers/driver_zfs_volumes.go
+@@ -559,6 +559,19 @@ func (d *zfs) CreateVolumeFromBackup(vol Volume, srcBackup backup.Info, srcData
+ 			}
+ 		}
+ 
++		// Hold custom volumes to their size (instances get theirs from the root disk once created).
++		if v.volType == VolumeTypeCustom {
++			if IsContentBlock(v.contentType) || d.isBlockBacked(v) {
++				err = d.checkReceivedVolumeSize(v)
++			} else {
++				err = d.SetVolumeQuota(v, v.ConfigSize(), false, op)
++			}
++
++			if err != nil {
++				return nil, nil, err
++			}
++		}
++
+ 		// Only mount instance filesystem volumes for backup.yaml access.
+ 		if v.volType != VolumeTypeCustom && v.contentType != ContentTypeBlock {
+ 			// The import requires a mounted volume, so mount it and have it unmounted as a post hook.

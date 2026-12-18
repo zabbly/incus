@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:40:08 -0500
+Subject: [PATCH] incusd/device/nic_sriov: Only select parent ports allowed in
+ the project
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 143628603c089ae2a309622da5c48e6ce1be5b90)
+---
+ internal/server/device/nic_sriov.go | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/internal/server/device/nic_sriov.go b/internal/server/device/nic_sriov.go
+index d80c2c690e..58e34110c8 100644
+--- a/internal/server/device/nic_sriov.go
++++ b/internal/server/device/nic_sriov.go
+@@ -12,6 +12,7 @@ import (
+ 	"github.com/lxc/incus/v7/internal/server/instance"
+ 	"github.com/lxc/incus/v7/internal/server/instance/instancetype"
+ 	"github.com/lxc/incus/v7/internal/server/network"
++	"github.com/lxc/incus/v7/internal/server/project"
+ 	"github.com/lxc/incus/v7/shared/api"
+ 	"github.com/lxc/incus/v7/shared/logger"
+ 	"github.com/lxc/incus/v7/shared/resources"
+@@ -431,6 +432,12 @@ func (d *nicSRIOV) findParent() (string, error) {
+ 
+ 		network.SRIOVVirtualFunctionMutex.Lock()
+ 		for _, port := range nic.Ports {
++			// Skip any port that the project isn't allowed to use.
++			if !project.NetworkAllowed(d.inst.Project().Config, port.ID, false) {
++				d.logger.Debug("Skip port not allowed in project", logger.Ctx{"pci": nic.PCIAddress, "port": port.ID})
++				continue
++			}
++
+ 			freeVf, totalVf, err := network.SRIOVCountFreeVirtualFunctions(d.state, port.ID)
+ 			if err != nil {
+ 				network.SRIOVVirtualFunctionMutex.Unlock()

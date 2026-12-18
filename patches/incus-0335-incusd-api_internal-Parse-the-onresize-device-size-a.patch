@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:38:18 -0500
+Subject: [PATCH] incusd/api_internal: Parse the onresize device size as
+ decimal
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit db5a4528b3ffcfe065a5a40f9e6162651ded8aa3)
+---
+ cmd/incusd/api_internal.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/cmd/incusd/api_internal.go b/cmd/incusd/api_internal.go
+index 323e080fca..2e7f6480f2 100644
+--- a/cmd/incusd/api_internal.go
++++ b/cmd/incusd/api_internal.go
+@@ -562,7 +562,7 @@ func internalVirtualMachineOnResize(d *Daemon, r *http.Request) response.Respons
+ 			return response.BadRequest(fmt.Errorf("Invalid device/size tuple: %s", dev))
+ 		}
+ 
+-		size, err := strconv.ParseInt(fields[1], 16, 64)
++		size, err := strconv.ParseInt(fields[1], 10, 64)
+ 		if err != nil {
+ 			return response.BadRequest(err)
+ 		}

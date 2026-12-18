@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Sun, 13 Dec 2026 23:12:04 -0500
+Subject: [PATCH] incusd/operations: Check the requestor on operations without
+ resources
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+---
+ cmd/incusd/operations.go | 29 +++++++++++++++++++++++++++--
+ 1 file changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/cmd/incusd/operations.go b/cmd/incusd/operations.go
+index 111ef54fe4..6fdb8e85ae 100644
+--- a/cmd/incusd/operations.go
++++ b/cmd/incusd/operations.go
+@@ -147,6 +147,17 @@ func operationCheckTokenAccess(s *state.State, r *http.Request, op *operations.O
+ 	return nil
+ }
+ 
++// operationHasResources checks whether the operation lists any resource.
++func operationHasResources(op *operations.Operation) bool {
++	for _, v := range op.Resources() {
++		if len(v) > 0 {
++			return true
++		}
++	}
++
++	return false
++}
++
+ // operationCheckPermission checks the caller against the permission the
+ // operation requires on each of its resources.
+ func operationCheckPermission(s *state.State, r *http.Request, op *operations.Operation) error {
+@@ -155,6 +166,11 @@ func operationCheckPermission(s *state.State, r *http.Request, op *operations.Op
+ 		return api.StatusErrorf(http.StatusForbidden, "Operation has no associated permission")
+ 	}
+ 
++	// Without resources, there is nothing to check the permission against.
++	if !operationHasResources(op) {
++		return api.StatusErrorf(http.StatusForbidden, "Operation has no associated resource")
++	}
++
+ 	projectName := op.Project()
+ 	if projectName == "" {
+ 		projectName = api.ProjectDefaultName
+@@ -303,11 +319,11 @@ func operationCheckCancelAccess(s *state.State, r *http.Request, op *operations.
+ 	}
+ 
+ 	objectType, _ := op.Permission()
+-	if objectType != "" {
++	if objectType != "" && operationHasResources(op) {
+ 		return operationCheckPermission(s, r, op)
+ 	}
+ 
+-	// Operations without a specific permission can be cancelled by their requestor.
++	// Operations without a specific permission or resource can be cancelled by their requestor.
+ 	if op.IsSameRequestor(r) {
+ 		return nil
+ 	}
+@@ -344,6 +360,15 @@ func operationCheckViewAccess(s *state.State, r *http.Request, op *operations.Op
+ 		return err
+ 	}
+ 
++	// Operations without resources can only be followed by their requestor.
++	if !operationHasResources(op) {
++		if op.IsSameRequestor(r) {
++			return nil
++		}
++
++		return err
++	}
++
+ 	if operationCheckPermission(s, r, op) != nil {
+ 		return err
+ 	}

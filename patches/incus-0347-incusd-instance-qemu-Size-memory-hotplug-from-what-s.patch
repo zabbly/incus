@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:53:09 -0500
+Subject: [PATCH] incusd/instance/qemu: Size memory hotplug from what's already
+ plugged
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 3239c6ded0641508969927e62dfaebde198e9f4a)
+---
+ .../server/instance/drivers/driver_qemu.go    | 11 ++---
+ .../server/instance/drivers/qmp/commands.go   |  7 +--
+ .../server/instance/drivers/qmp/qmp_test.go   | 43 +++++++++++++++++++
+ 3 files changed, 53 insertions(+), 8 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 5a29ac9ae9..fa93a5e871 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -8186,12 +8186,13 @@ func (d *qemu) updateMemoryLimit(newLimit string) error {
+ 		return err // The VM isn't running as no monitor socket available.
+ 	}
+ 
+-	baseSizeBytes, err := monitor.GetMemorySizeBytes()
++	// Total memory of the VM (boot memory and anything hotplugged since), regardless of the balloon.
++	totalSizeBytes, err := monitor.GetMemorySizeBytes()
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	baseSizeMB := baseSizeBytes / 1024 / 1024
++	totalSizeMB := totalSizeBytes / 1024 / 1024
+ 
+ 	curSizeBytes, err := monitor.GetMemoryBalloonSizeBytes()
+ 	if err != nil {
+@@ -8202,7 +8203,7 @@ func (d *qemu) updateMemoryLimit(newLimit string) error {
+ 
+ 	if curSizeMB == newSizeMB {
+ 		return nil
+-	} else if baseSizeMB < newSizeMB {
++	} else if totalSizeMB < newSizeMB {
+ 		if util.IsFalse(d.expandedConfig["limits.memory.hotplug"]) || slices.Contains([]osinfo.OSType{osinfo.FreeBSD, osinfo.NetBSD}, d.GuestOS()) {
+ 			return fmt.Errorf("Memory hotplug feature is disabled")
+ 		}
+@@ -8218,8 +8219,8 @@ func (d *qemu) updateMemoryLimit(newLimit string) error {
+ 			return fmt.Errorf("Requested memory total of %s exceeds instance current maximum of %s, restart required", units.GetByteSizeStringIEC(newSizeBytes, 2), units.GetByteSizeStringIEC(maxMem, 2))
+ 		}
+ 
+-		// Add the memory.
+-		err = d.hotplugMemory(monitor, newSizeBytes-curSizeBytes)
++		// Only add what the VM is missing, whatever is in the balloon is handed back by deflating it below.
++		err = d.hotplugMemory(monitor, newSizeBytes-totalSizeBytes)
+ 		if err != nil {
+ 			return err
+ 		}
+diff --git a/internal/server/instance/drivers/qmp/commands.go b/internal/server/instance/drivers/qmp/commands.go
+index e4d0aa4683..18be052661 100644
+--- a/internal/server/instance/drivers/qmp/commands.go
++++ b/internal/server/instance/drivers/qmp/commands.go
+@@ -700,12 +700,13 @@ func (m *Monitor) GetCPUs() ([]int, error) {
+ 	return pids, nil
+ }
+ 
+-// GetMemorySizeBytes returns the current size of the base memory in bytes.
++// GetMemorySizeBytes returns the current size of the memory in bytes (base and hotplugged, ignoring the balloon).
+ func (m *Monitor) GetMemorySizeBytes() (int64, error) {
+ 	// Prepare the response.
+ 	var resp struct {
+ 		Return struct {
+-			BaseMemory int64 `json:"base-memory"`
++			BaseMemory    int64 `json:"base-memory"`
++			PluggedMemory int64 `json:"plugged-memory"`
+ 		} `json:"return"`
+ 	}
+ 
+@@ -714,7 +715,7 @@ func (m *Monitor) GetMemorySizeBytes() (int64, error) {
+ 		return -1, err
+ 	}
+ 
+-	return resp.Return.BaseMemory, nil
++	return resp.Return.BaseMemory + resp.Return.PluggedMemory, nil
+ }
+ 
+ // GetMemoryBalloonSizeBytes returns effective size of the memory in bytes (considering the current balloon size).
+diff --git a/internal/server/instance/drivers/qmp/qmp_test.go b/internal/server/instance/drivers/qmp/qmp_test.go
+index ad58166749..aa9cfbe6e8 100644
+--- a/internal/server/instance/drivers/qmp/qmp_test.go
++++ b/internal/server/instance/drivers/qmp/qmp_test.go
+@@ -217,6 +217,49 @@ func TestListenEventOneListener(t *testing.T) {
+ 	}
+ }
+ 
++// Hotplugged memory must be part of the memory size.
++func TestGetMemorySizeBytes(t *testing.T) {
++	eg := &errgroup.Group{}
++	m := &qemuMachineProtocol{}
++	mockMonitorServer(t, eg, m, func(nc net.Conn) error {
++		var cmd qmpCommand
++		err := json.NewDecoder(nc).Decode(&cmd)
++		if err != nil {
++			return err
++		}
++
++		return json.NewEncoder(nc).Encode(map[string]any{
++			"id":     cmd.ID,
++			"return": map[string]int64{"base-memory": 1 << 30, "plugged-memory": 2 << 30},
++		})
++	})
++
++	err := m.connect()
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	monitor := &Monitor{qmp: m}
++	size, err := monitor.GetMemorySizeBytes()
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	if size != 3<<30 {
++		t.Errorf("Expected 3GiB, got %d bytes", size)
++	}
++
++	err = m.disconnect()
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	err = eg.Wait()
++	if err != nil {
++		t.Fatal(err)
++	}
++}
++
+ func mockMonitorServer(t *testing.T, eg *errgroup.Group, qmp *qemuMachineProtocol, hands ...func(net.Conn) error) {
+ 	t.Helper()
+ 	unixsock := filepath.Join(t.TempDir(), "mockmonitor.sock")

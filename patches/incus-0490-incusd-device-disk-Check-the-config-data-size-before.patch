@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:34:14 -0500
+Subject: [PATCH] incusd/device/disk: Check the config data size before
+ generating the agent drive
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b8d1dc8deecb511695aab8f2aea5fe502ac992a7)
+---
+ internal/server/device/disk.go | 42 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 40 insertions(+), 2 deletions(-)
+
+diff --git a/internal/server/device/disk.go b/internal/server/device/disk.go
+index 3b599350c5..c37dfd8d83 100644
+--- a/internal/server/device/disk.go
++++ b/internal/server/device/disk.go
+@@ -55,6 +55,9 @@ const diskSourceCloudInit = "cloud-init:config"
+ // Special disk "source" value used for generating a VM agent ISO.
+ const diskSourceAgent = "agent:config"
+ 
++// Maximum size of the config data on a VM agent ISO (size of the devices tmpfs it gets copied to).
++const diskAgentConfigMaxSize = 250 * 1024 * 1024
++
+ // Special disk "source" identifier used for tmpfs mounts.
+ const diskSourceTmpfs = "tmpfs:"
+ 
+@@ -3470,16 +3473,52 @@ func (d *disk) getParentBlocks(path string) ([]string, error) {
+ 	return devices, nil
+ }
+ 
++// diskCheckAgentConfigSize checks that the config data at the provided path fits on a VM agent ISO.
++func diskCheckAgentConfigSize(configPath string) error {
++	var size int64
++
++	return filepath.WalkDir(internalUtil.AddSlash(configPath), func(_ string, entry fs.DirEntry, err error) error {
++		if err != nil {
++			return err
++		}
++
++		// Count one ISO block per entry.
++		size += 2048
++
++		if entry.Type().IsRegular() {
++			info, err := entry.Info()
++			if err != nil {
++				return err
++			}
++
++			// Use the apparent size as holes get read too (capped to avoid an overflow).
++			size += min(info.Size(), diskAgentConfigMaxSize)
++		}
++
++		if size > diskAgentConfigMaxSize {
++			return fmt.Errorf("Instance config data is too large for the agent drive (maximum is %s)", units.GetByteSizeStringIEC(diskAgentConfigMaxSize, 0))
++		}
++
++		return nil
++	})
++}
++
+ // generateVMAgent generates an ISO containing the VM agent binary and config.
+ // Returns the path to the ISO.
+ func (d *disk) generateVMAgentDrive() (string, error) {
++	// Check the config data ahead of taking the lock as its size isn't bound by the volume size.
++	configPath := filepath.Join(d.inst.Path(), "config")
++	err := diskCheckAgentConfigSize(configPath)
++	if err != nil {
++		return "", err
++	}
++
+ 	// Take a lock to avoid concurrent start/migrate filling up the disk.
+ 	diskISOGenerateMu.Lock()
+ 	defer diskISOGenerateMu.Unlock()
+ 
+ 	// Check we have the mkisofs or genisoimage tool available.
+ 	var mkisofsPath string
+-	var err error
+ 	mkisofsPath, err = exec.LookPath("mkisofs")
+ 	if err != nil {
+ 		mkisofsPath, err = exec.LookPath("genisoimage")
+@@ -3497,7 +3536,6 @@ func (d *disk) generateVMAgentDrive() (string, error) {
+ 	defer logger.WarnOnError(func() error { return os.RemoveAll(scratchDir) }, "Failed to remove scratch directory")
+ 
+ 	// Copy the instance config data over.
+-	configPath := filepath.Join(d.inst.Path(), "config")
+ 	_, err = rsync.LocalCopy(configPath, scratchDir, "", false)
+ 	if err != nil {
+ 		return "", err

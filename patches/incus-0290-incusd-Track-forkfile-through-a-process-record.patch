@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:40:52 -0500
+Subject: [PATCH] incusd: Track forkfile through a process record
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A bare PID may have been reused by the time forkfile gets stopped.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4711d453497f3de9494b407c0cdd3016eba9eb15)
+---
+ .../server/instance/drivers/driver_lxc.go     | 29 +++++-----
+ internal/server/storage/drivers/volume.go     | 17 +++---
+ shared/subprocess/bgpm_test.go                | 58 +++++++++++++++++++
+ shared/subprocess/manager.go                  | 12 ++++
+ shared/subprocess/manager_windows.go          |  5 ++
+ 5 files changed, 96 insertions(+), 25 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 0829a1e936..5dffff2c1c 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -8249,9 +8249,9 @@ func (d *lxc) FileSFTPConn() (net.Conn, error) {
+ 			return
+ 		}
+ 
+-		// Write PID file.
+-		pidFile := filepath.Join(d.RunPath(), "forkfile.pid")
+-		err = os.WriteFile(pidFile, fmt.Appendf(nil, "%d\n", forkfile.Process.Pid), 0o600)
++		// Write down our process tracking.
++		pidFile := filepath.Join(d.RunPath(), "forkfile.yaml")
++		err = subprocess.NewProcessFromPID(forkfile.Path, forkfile.Args[1:], forkfile.Process.Pid).Save(pidFile)
+ 		if err != nil {
+ 			_ = forkfile.Process.Kill()
+ 			_ = forkfile.Wait()
+@@ -8390,7 +8390,7 @@ func (d *lxc) PortForwardConn(address string, port int) (net.Conn, error) {
+ 
+ // stopForkFile attempts to send SIGTERM (if force is true) or SIGINT to forkfile then waits for it to exit.
+ func (d *lxc) stopForkfile(force bool) {
+-	var pid int64
++	var p *subprocess.Process
+ 
+ 	// Make sure that when the function exits, no forkfile is running by acquiring the lock (which indicates
+ 	// that forkfile isn't running and holding the lock) and then releasing it.
+@@ -8405,9 +8405,9 @@ func (d *lxc) stopForkfile(force bool) {
+ 		}
+ 
+ 		// Its clients decide how long a graceful stop takes, don't let them hold things up forever.
+-		if pid > 0 {
+-			d.logger.Warn("Killing forkfile that didn't stop in time", logger.Ctx{"pid": pid})
+-			_ = unix.Kill(int(pid), unix.SIGKILL)
++		if p != nil {
++			d.logger.Warn("Killing forkfile that didn't stop in time", logger.Ctx{"pid": p.PID})
++			_ = p.Signal(int64(unix.SIGKILL))
+ 		}
+ 
+ 		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+@@ -8421,24 +8421,23 @@ func (d *lxc) stopForkfile(force bool) {
+ 		unlock()
+ 	}()
+ 
+-	content, err := os.ReadFile(filepath.Join(d.RunPath(), "forkfile.pid"))
+-	if err != nil {
+-		return
+-	}
++	// Import the process tracking, a bare PID may have been reused.
++	var err error
+ 
+-	pid, err = strconv.ParseInt(strings.TrimSpace(string(content)), 10, 64)
++	p, err = subprocess.ImportProcess(filepath.Join(d.RunPath(), "forkfile.yaml"))
+ 	if err != nil {
++		p = nil
+ 		return
+ 	}
+ 
+-	d.logger.Debug("Stopping forkfile", logger.Ctx{"pid": pid, "force": force})
++	d.logger.Debug("Stopping forkfile", logger.Ctx{"pid": p.PID, "force": force})
+ 
+ 	if force {
+ 		// Forcefully kill the running process.
+-		_ = unix.Kill(int(pid), unix.SIGTERM)
++		_ = p.Signal(int64(unix.SIGTERM))
+ 	} else {
+ 		// Try to send SIGINT to forkfile to indicate it should not accept any new connection.
+-		_ = unix.Kill(int(pid), unix.SIGINT)
++		_ = p.Signal(int64(unix.SIGINT))
+ 	}
+ }
+ 
+diff --git a/internal/server/storage/drivers/volume.go b/internal/server/storage/drivers/volume.go
+index fe799ffb43..3ce512ed91 100644
+--- a/internal/server/storage/drivers/volume.go
++++ b/internal/server/storage/drivers/volume.go
+@@ -27,6 +27,7 @@ import (
+ 	"github.com/lxc/incus/v7/shared/idmap"
+ 	"github.com/lxc/incus/v7/shared/logger"
+ 	"github.com/lxc/incus/v7/shared/revert"
++	"github.com/lxc/incus/v7/shared/subprocess"
+ 	"github.com/lxc/incus/v7/shared/units"
+ 	"github.com/lxc/incus/v7/shared/util"
+ )
+@@ -785,18 +786,14 @@ func (v Volume) StopForkfile() {
+ 		unlock()
+ 	}()
+ 
+-	content, err := os.ReadFile(filepath.Join(v.forkfileRunPath(), "forkfile.pid"))
+-	if err != nil {
+-		return
+-	}
+-
+-	pid, err := strconv.ParseInt(strings.TrimSpace(string(content)), 10, 64)
++	// Import the process tracking, a bare PID may have been reused.
++	p, err := subprocess.ImportProcess(filepath.Join(v.forkfileRunPath(), "forkfile.yaml"))
+ 	if err != nil {
+ 		return
+ 	}
+ 
+ 	// Forcefully kill the running process.
+-	_ = unix.Kill(int(pid), unix.SIGKILL)
++	_ = p.Signal(int64(unix.SIGKILL))
+ }
+ 
+ // FileSFTPConn returns a connection to the forkfile handler.
+@@ -962,9 +959,9 @@ func (v Volume) FileSFTPConn(s *state.State) (net.Conn, error) {
+ 				return fmt.Errorf("Failed to run forkfile: %w: %s", err, strings.TrimSpace(stderr.String()))
+ 			}
+ 
+-			// Write PID file.
+-			pidFile := filepath.Join(v.forkfileRunPath(), "forkfile.pid")
+-			err = os.WriteFile(pidFile, fmt.Appendf(nil, "%d\n", forkfile.Process.Pid), 0o600)
++			// Write down our process tracking.
++			pidFile := filepath.Join(v.forkfileRunPath(), "forkfile.yaml")
++			err = subprocess.NewProcessFromPID(forkfile.Path, forkfile.Args[1:], forkfile.Process.Pid).Save(pidFile)
+ 			if err != nil {
+ 				_ = forkfile.Process.Kill()
+ 				_ = forkfile.Wait()
+diff --git a/shared/subprocess/bgpm_test.go b/shared/subprocess/bgpm_test.go
+index 89f810aaff..748787c96a 100644
+--- a/shared/subprocess/bgpm_test.go
++++ b/shared/subprocess/bgpm_test.go
+@@ -6,6 +6,7 @@ import (
+ 	"context"
+ 	"io"
+ 	"os"
++	"os/exec"
+ 	"strings"
+ 	"testing"
+ 	"time"
+@@ -273,3 +274,60 @@ func TestStalePID(t *testing.T) {
+ 		t.Fatal("Expected process to have been killed")
+ 	}
+ }
++
++func TestNewProcessFromPID(t *testing.T) {
++	if bootID() == "" {
++		t.Skip("Process identity verification requires /proc")
++	}
++
++	// Start a process outside of this package.
++	cmd := exec.Command("sleep", "30")
++	err := cmd.Start()
++	if err != nil {
++		t.Fatal("Failed to start process: ", err)
++	}
++
++	defer func() { _ = cmd.Process.Kill() }()
++
++	pidPath := "testscript/frompid.yaml"
++	defer func() { _ = os.Remove(pidPath) }()
++
++	signal := func(record *Process) error {
++		err := record.Save(pidPath)
++		if err != nil {
++			t.Fatal("Failed to save process: ", err)
++		}
++
++		p, err := ImportProcess(pidPath)
++		if err != nil {
++			t.Fatal("Failed to import process: ", err)
++		}
++
++		return p.Signal(9)
++	}
++
++	// The record must hold the identity of the process and not just its PID.
++	record := NewProcessFromPID(cmd.Path, cmd.Args[1:], cmd.Process.Pid)
++	if record.StartTime == 0 || record.BootID == "" {
++		t.Fatal("Process identity wasn't recorded")
++	}
++
++	// A record of an earlier process with the same PID must not reach the process.
++	record.StartTime--
++	err = signal(record)
++	if err != ErrNotRunning {
++		t.Fatalf("Expected ErrNotRunning for mismatched identity, got %v", err)
++	}
++
++	// The record of the process itself must.
++	record.StartTime++
++	err = signal(record)
++	if err != nil {
++		t.Fatal("Failed to signal process through imported record: ", err)
++	}
++
++	err = cmd.Wait()
++	if err == nil {
++		t.Fatal("Expected process to have been killed")
++	}
++}
+diff --git a/shared/subprocess/manager.go b/shared/subprocess/manager.go
+index 9d4120ec98..7ecc37d362 100644
+--- a/shared/subprocess/manager.go
++++ b/shared/subprocess/manager.go
+@@ -50,6 +50,18 @@ func NewProcessWithFds(name string, args []string, stdin io.ReadCloser, stdout i
+ 	return &proc
+ }
+ 
++// NewProcessFromPID is a constructor for a process object tracking a running process started outside of this package.
++func NewProcessFromPID(name string, args []string, pid int) *Process {
++	proc := NewProcessWithFds(name, args, nil, nil, nil)
++	proc.PID = int64(pid)
++
++	// Record the process identity so a reused PID is never signalled.
++	proc.BootID = bootID()
++	proc.StartTime, _ = procStartTime(proc.PID)
++
++	return proc
++}
++
+ // ImportProcess imports a saved process into a subprocess object.
+ func ImportProcess(path string) (*Process, error) {
+ 	dat, err := os.ReadFile(path)
+diff --git a/shared/subprocess/manager_windows.go b/shared/subprocess/manager_windows.go
+index ef4fb9eadb..2ed2bca73a 100644
+--- a/shared/subprocess/manager_windows.go
++++ b/shared/subprocess/manager_windows.go
+@@ -18,6 +18,11 @@ func NewProcessWithFds(name string, args []string, stdin io.ReadCloser, stdout i
+ 	return nil
+ }
+ 
++// NewProcessFromPID is a constructor for a process object tracking a running process started outside of this package.
++func NewProcessFromPID(name string, args []string, pid int) *Process {
++	return nil
++}
++
+ // ImportProcess imports a saved process into a subprocess object.
+ func ImportProcess(path string) (*Process, error) {
+ 	return nil, errors.New("Windows isn't supported at this time")

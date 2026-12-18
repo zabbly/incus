@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:42:59 -0500
+Subject: [PATCH] incusd/firewall/nftables: Drop frames that bridged NIC ACLs
+ can't classify
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 8bba477fc7302eaa58779b35efbde61bc593d07d)
+---
+ doc/howto/network_acls.md                                 | 1 +
+ .../server/firewall/drivers/drivers_nftables_templates.go | 8 +++++++-
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/doc/howto/network_acls.md b/doc/howto/network_acls.md
+index 48653774d2..0d348bdd7c 100644
+--- a/doc/howto/network_acls.md
++++ b/doc/howto/network_acls.md
+@@ -235,3 +235,4 @@ When using network ACLs with a bridge network, be aware of the following limitat
+ - {ref}`ACL groups and network selectors <network-acls-selectors>` are not supported.
+ - Baseline network service rules are added before ACL rules (in their respective INPUT/OUTPUT chains), because we cannot differentiate between INPUT/OUTPUT and FORWARD traffic once we have jumped into the ACL chain.
+   Because of this, ACL rules cannot be used to block baseline service rules.
++- When ACLs are applied directly to the NIC device, any Ethernet frames that are not ARP, IPv4 or IPv6 are dropped, as ACL rules cannot be applied to them.
+diff --git a/internal/server/firewall/drivers/drivers_nftables_templates.go b/internal/server/firewall/drivers/drivers_nftables_templates.go
+index 43d56a2469..d8b0130638 100644
+--- a/internal/server/firewall/drivers/drivers_nftables_templates.go
++++ b/internal/server/firewall/drivers/drivers_nftables_templates.go
+@@ -265,6 +265,9 @@ chain in{{.chainSeparator}}{{.deviceLabel}} {
+ 	{{ end }}
+ 
+ 	{{ if or .aclInDropRules .aclInRejectRules .aclInAcceptRules .aclOutDropRules .aclOutAcceptRules .aclInDefaultRule }}
++	# ACL rules can only classify ARP, IPv4 and IPv6 frames
++	iifname "{{.hostName}}" meta protocol != {arp, ip, ip6} drop
++
+ 	ct state established,related accept
+ 
+ 	iifname "{{.hostName}}" ether type arp accept
+@@ -283,7 +286,6 @@ chain in{{.chainSeparator}}{{.deviceLabel}} {
+ 	iifname "{{$.hostName}}" ip6 daddr "{{.}}" udp dport 53 accept
+ 	{{ end }}
+ 	{{ end }}
+-
+ 	{{ end }}
+ 
+ 	# ACLs
+@@ -339,6 +341,10 @@ chain fwd{{.chainSeparator}}{{.deviceLabel}} {
+ 
+ 	# Network ACLs
+ 	{{ if or .aclInDropRules .aclInRejectRulesConverted .aclInAcceptRules .aclOutDropRules .aclOutAcceptRules .aclInDefaultRuleConverted .aclOutDefaultRule }}
++	# ACL rules can only classify ARP, IPv4 and IPv6 frames
++	iifname "{{.hostName}}" meta protocol != {arp, ip, ip6} drop
++	oifname "{{.hostName}}" meta protocol != {arp, ip, ip6} drop
++
+ 	ct state established,related accept
+ 	{{ end }}
+ 

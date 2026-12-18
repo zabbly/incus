@@ -1,0 +1,281 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:34:54 -0500
+Subject: [PATCH] incusd: Authorize dependent volumes on migration, copy and
+ move
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 96b77da7395d2e1a323b88d171d46a9036ed0658)
+---
+ cmd/incusd/instance_post.go                   |  8 ++++
+ cmd/incusd/instances_post.go                  | 37 +++++++++++++++
+ cmd/incusd/migrate.go                         |  2 +
+ cmd/incusd/migrate_instance.go                |  8 ++--
+ .../server/instance/drivers/driver_lxc.go     |  1 +
+ .../server/instance/drivers/driver_qemu.go    |  1 +
+ .../server/instance/instance_interface.go     |  7 +--
+ .../server/migration/migration_volumes.go     |  1 +
+ internal/server/storage/backend.go            | 45 +++++++++++--------
+ 9 files changed, 85 insertions(+), 25 deletions(-)
+
+diff --git a/cmd/incusd/instance_post.go b/cmd/incusd/instance_post.go
+index 4cba3951d5..6504ecc323 100644
+--- a/cmd/incusd/instance_post.go
++++ b/cmd/incusd/instance_post.go
+@@ -222,6 +222,14 @@ func instancePost(d *Daemon, r *http.Request) response.Response {
+ 	// Pool and project changes are always migrations.
+ 	if req.Pool != "" || req.Project != "" {
+ 		req.Migration = true
++
++		// Those are done by copying the instance, along with its dependent volumes.
++		if inst.HasDependentDisk() {
++			err = checkDependentVolumesAccess(s, r, instProject)
++			if err != nil {
++				return response.SmartError(err)
++			}
++		}
+ 	}
+ 
+ 	// Handle simple instance renaming.
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index 1299e832c7..deb01947b5 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -227,6 +227,22 @@ func migrationClusterMoveSource(r *http.Request, req *api.InstancesPost) string
+ 	return req.Source.Source
+ }
+ 
++// checkDependentVolumesAccess checks that the requestor may create custom volumes for an instance in the project.
++func checkDependentVolumesAccess(s *state.State, r *http.Request, projectName string) error {
++	volProjectName, err := project.StorageVolumeProject(s.DB.Cluster, projectName, db.StoragePoolVolumeTypeCustom)
++	if err != nil {
++		return err
++	}
++
++	// Access to the instance's own project was checked already.
++	if volProjectName == projectName {
++		return nil
++	}
++
++	// Authorize against the project the volumes are actually created in.
++	return s.Authorizer.CheckPermission(r.Context(), r, auth.ObjectProject(volProjectName), auth.EntitlementCanCreateStorageVolumes)
++}
++
+ // refreshRepointedVolume returns the pool and volume a refresh request moves a dependent disk to, if any.
+ func refreshRepointedVolume(device map[string]string, reqDevice map[string]string) (string, string, bool) {
+ 	newDevice := maps.Clone(device)
+@@ -460,6 +476,18 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 		return response.InternalError(fmt.Errorf("Failed to update instance %q: %w", inst.Name(), err))
+ 	}
+ 
++	// The source picks the dependent volumes, so record whether the requestor may create any.
++	// Without a request this is a cluster copy, which createFromCopy has checked already.
++	allowDependentVolumes := true
++	if r != nil {
++		err = checkDependentVolumesAccess(s, r, projectName)
++		if err != nil && !auth.IsDenied(err) {
++			return response.SmartError(err)
++		}
++
++		allowDependentVolumes = err == nil
++	}
++
+ 	migrationArgs := migrationSinkArgs{
+ 		URL:                   req.Source.Operation,
+ 		Dialer:                dialer,
+@@ -471,6 +499,7 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 		ClusterMoveSourceName: clusterMoveSourceName,
+ 		Refresh:               req.Source.Refresh,
+ 		RefreshExcludeOlder:   req.Source.RefreshExcludeOlder,
++		AllowDependentVolumes: allowDependentVolumes,
+ 		StoragePool:           storagePool,
+ 		DependentVolumeCreated: func(deviceName string) {
+ 			createdDisks = append(createdDisks, deviceName)
+@@ -782,6 +811,14 @@ func createFromCopy(ctx context.Context, s *state.State, r *http.Request, projec
+ 		return response.SmartError(err)
+ 	}
+ 
++	// The source's dependent volumes get copied along with the instance.
++	if source.HasDependentDisk() {
++		err = checkDependentVolumesAccess(s, r, targetProject)
++		if err != nil {
++			return response.SmartError(err)
++		}
++	}
++
+ 	// When clustered, use the node name, otherwise use the hostname.
+ 	if s.ServerClustered {
+ 		serverName := s.ServerName
+diff --git a/cmd/incusd/migrate.go b/cmd/incusd/migrate.go
+index 06dcc4e8d5..dae46f3f0d 100644
+--- a/cmd/incusd/migrate.go
++++ b/cmd/incusd/migrate.go
+@@ -219,6 +219,7 @@ type migrationSink struct {
+ 	clusterMoveSourceName string
+ 	refresh               bool
+ 	refreshExcludeOlder   bool
++	allowDependentVolumes bool
+ 
+ 	dependentVolumeCreated func(deviceName string)
+ }
+@@ -238,6 +239,7 @@ type migrationSinkArgs struct {
+ 	Live                  bool
+ 	Refresh               bool
+ 	RefreshExcludeOlder   bool
++	AllowDependentVolumes bool
+ 	ClusterMoveSourceName string
+ 	Snapshots             []*migration.Snapshot
+ 
+diff --git a/cmd/incusd/migrate_instance.go b/cmd/incusd/migrate_instance.go
+index a07449275d..eee1c1d8a8 100644
+--- a/cmd/incusd/migrate_instance.go
++++ b/cmd/incusd/migrate_instance.go
+@@ -177,6 +177,7 @@ func newMigrationSink(args *migrationSinkArgs) (*migrationSink, error) {
+ 		push:                  args.Push,
+ 		refresh:               args.Refresh,
+ 		refreshExcludeOlder:   args.RefreshExcludeOlder,
++		allowDependentVolumes: args.AllowDependentVolumes,
+ 
+ 		dependentVolumeCreated: args.DependentVolumeCreated,
+ 	}
+@@ -286,9 +287,10 @@ func (c *migrationSink) do(instOp *operationlock.InstanceOperation) error {
+ 			ClusterMoveSourceName: c.clusterMoveSourceName,
+ 			StoragePool:           c.storagePool,
+ 		},
+-		InstanceOperation:   instOp,
+-		Refresh:             c.refresh,
+-		RefreshExcludeOlder: c.refreshExcludeOlder,
++		InstanceOperation:     instOp,
++		Refresh:               c.refresh,
++		RefreshExcludeOlder:   c.refreshExcludeOlder,
++		AllowDependentVolumes: c.allowDependentVolumes,
+ 
+ 		DependentVolumeCreated: c.dependentVolumeCreated,
+ 	})
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 802d1e5cac..ac22f59d95 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -7318,6 +7318,7 @@ func (d *lxc) MigrateReceive(args instance.MigrateReceiveArgs) error {
+ 			ClusterMoveSourceName: args.ClusterMoveSourceName,
+ 			StoragePool:           args.StoragePool,
+ 			DependentVolumes:      dependentVolumes,
++			AllowDependentVolumes: args.AllowDependentVolumes,
+ 
+ 			DependentVolumeCreated: args.DependentVolumeCreated,
+ 		}
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 108edc944a..93d0124d6c 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -10349,6 +10349,7 @@ func (d *qemu) MigrateReceive(args instance.MigrateReceiveArgs) error {
+ 			ClusterMoveSourceName: args.ClusterMoveSourceName,
+ 			StoragePool:           args.StoragePool,
+ 			DependentVolumes:      dependentVolumes,
++			AllowDependentVolumes: args.AllowDependentVolumes,
+ 
+ 			DependentVolumeCreated: args.DependentVolumeCreated,
+ 		}
+diff --git a/internal/server/instance/instance_interface.go b/internal/server/instance/instance_interface.go
+index 434fa01b87..31f0b0a03d 100644
+--- a/internal/server/instance/instance_interface.go
++++ b/internal/server/instance/instance_interface.go
+@@ -282,9 +282,10 @@ type MigrateSendArgs struct {
+ type MigrateReceiveArgs struct {
+ 	MigrateArgs
+ 
+-	InstanceOperation   *operationlock.InstanceOperation
+-	Refresh             bool
+-	RefreshExcludeOlder bool
++	InstanceOperation     *operationlock.InstanceOperation
++	Refresh               bool
++	RefreshExcludeOlder   bool
++	AllowDependentVolumes bool // Whether the dependent volumes sent by the source may be created.
+ 
+ 	DependentVolumeCreated func(deviceName string) // Called for each dependent volume created.
+ }
+diff --git a/internal/server/migration/migration_volumes.go b/internal/server/migration/migration_volumes.go
+index 8b25a30c08..9cfa468762 100644
+--- a/internal/server/migration/migration_volumes.go
++++ b/internal/server/migration/migration_volumes.go
+@@ -97,6 +97,7 @@ type VolumeTargetArgs struct {
+ 	ClusterMoveSourceName string
+ 	StoragePool           string
+ 	DependentVolumes      []DependentVolumeArgs
++	AllowDependentVolumes bool // Whether the dependent volumes of an instance may be created.
+ 
+ 	DependentVolumeCreated func(deviceName string) // Called for each dependent volume created.
+ }
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index be30644355..5fc025cf1d 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -1440,15 +1440,16 @@ func (b *backend) CreateInstanceFromCopy(inst instance.Instance, src instance.In
+ 
+ 		g.Go(func() error {
+ 			return b.CreateInstanceFromMigration(inst, bEnd, localMigration.VolumeTargetArgs{
+-				IndexHeaderVersion: localMigration.IndexHeaderVersion,
+-				Name:               inst.Name(),
+-				Snapshots:          migrationSnapshots,
+-				MigrationType:      migrationTypes[0],
+-				VolumeSize:         srcVolumeSize, // Block size setting override.
+-				TrackProgress:      false,         // Do not use a progress tracker on receiver.
+-				VolumeOnly:         !snapshots,
+-				StoragePool:        srcPool.Name(),
+-				DependentVolumes:   dstDependentVolumes,
++				IndexHeaderVersion:    localMigration.IndexHeaderVersion,
++				Name:                  inst.Name(),
++				Snapshots:             migrationSnapshots,
++				MigrationType:         migrationTypes[0],
++				VolumeSize:            srcVolumeSize, // Block size setting override.
++				TrackProgress:         false,         // Do not use a progress tracker on receiver.
++				VolumeOnly:            !snapshots,
++				StoragePool:           srcPool.Name(),
++				DependentVolumes:      dstDependentVolumes,
++				AllowDependentVolumes: true, // Access was checked by the API handler.
+ 			}, op)
+ 		})
+ 
+@@ -2056,16 +2057,17 @@ func (b *backend) RefreshInstance(inst instance.Instance, src instance.Instance,
+ 
+ 		g.Go(func() error {
+ 			return b.CreateInstanceFromMigration(inst, bEnd, localMigration.VolumeTargetArgs{
+-				IndexHeaderVersion: localMigration.IndexHeaderVersion,
+-				Name:               inst.Name(),
+-				Snapshots:          migrationSnapshots,
+-				MigrationType:      migrationTypes[0],
+-				Refresh:            true, // Indicate to receiver volume should exist.
+-				VolumeSize:         srcVolumeSize,
+-				TrackProgress:      false, // Do not use a progress tracker on receiver.
+-				VolumeOnly:         !snapshots,
+-				StoragePool:        srcPool.Name(),
+-				DependentVolumes:   dstDependentVolumes,
++				IndexHeaderVersion:    localMigration.IndexHeaderVersion,
++				Name:                  inst.Name(),
++				Snapshots:             migrationSnapshots,
++				MigrationType:         migrationTypes[0],
++				Refresh:               true, // Indicate to receiver volume should exist.
++				VolumeSize:            srcVolumeSize,
++				TrackProgress:         false, // Do not use a progress tracker on receiver.
++				VolumeOnly:            !snapshots,
++				StoragePool:           srcPool.Name(),
++				DependentVolumes:      dstDependentVolumes,
++				AllowDependentVolumes: true, // Access was checked by the API handler.
+ 			}, op)
+ 		})
+ 
+@@ -10540,6 +10542,11 @@ func (b *backend) createDependentVolumesFromMigration(inst instance.Instance, co
+ 		return nil, err
+ 	}
+ 
++	// Refuse if the requestor isn't allowed to create volumes in that project.
++	if !args.AllowDependentVolumes {
++		return nil, api.StatusErrorf(http.StatusForbidden, "Not allowed to create dependent volumes in project %q", storageProjectName)
++	}
++
+ 	reverter := revert.New()
+ 	defer reverter.Fail()
+ 

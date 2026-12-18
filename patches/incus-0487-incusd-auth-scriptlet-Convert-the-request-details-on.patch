@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:32:48 -0500
+Subject: [PATCH] incusd/auth/scriptlet: Convert the request details once per
+ permission checker
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 98d5f6730545f25befe013272d1e5e6698b6a421)
+---
+ doc/authorization.md                     |  2 +-
+ internal/server/auth/driver_scriptlet.go | 16 +++++++--
+ internal/server/scriptlet/auth/auth.go   | 43 ++++++++++++++----------
+ shared/scriptlet/marshal.go              |  1 +
+ shared/scriptlet/marshal_test.go         | 15 +++++++++
+ 5 files changed, 56 insertions(+), 21 deletions(-)
+
+diff --git a/doc/authorization.md b/doc/authorization.md
+index 02ca6b97fb..c118263d7a 100644
+--- a/doc/authorization.md
++++ b/doc/authorization.md
+@@ -103,7 +103,7 @@ The scriptlet is only run for clients whose class is routed to it with an
+ 
+ To use scriptlet authorization, you can write a scriptlet in the `authorization.scriptlet` server configuration option implementing a function `authorize`, which takes three arguments:
+ 
+-- `details`, an object with the following attributes:
++- `details`, a read-only object with the following attributes:
+    - `Username`: the user name or certificate fingerprint
+    - `Protocol`: the authentication protocol
+    - `IsAllProjectsRequest`: whether the request is made on all projects
+diff --git a/internal/server/auth/driver_scriptlet.go b/internal/server/auth/driver_scriptlet.go
+index 82fceb33a3..ae87c0b22a 100644
+--- a/internal/server/auth/driver_scriptlet.go
++++ b/internal/server/auth/driver_scriptlet.go
+@@ -33,7 +33,12 @@ func (s *Scriptlet) CheckPermission(ctx context.Context, r *http.Request, object
+ 	actualDetails := details.actualDetails()
+ 	peerCertificates, apiCert := s.clientCertificates(r, actualDetails)
+ 
+-	authorized, err := authScriptlet.AuthorizationRun(logger.Log, actualDetails, peerCertificates, apiCert, object.String(), string(entitlement))
++	scriptletDetails, err := authScriptlet.AuthorizationDetails(actualDetails, peerCertificates, apiCert)
++	if err != nil {
++		return unavailableError{api.StatusErrorf(http.StatusForbidden, "Authorization scriptlet execution failed with error: %v", err)}
++	}
++
++	authorized, err := authScriptlet.AuthorizationRun(logger.Log, scriptletDetails, object.String(), string(entitlement))
+ 	if err != nil {
+ 		return unavailableError{api.StatusErrorf(http.StatusForbidden, "Authorization scriptlet execution failed with error: %v", err)}
+ 	}
+@@ -91,8 +96,15 @@ func (s *Scriptlet) GetPermissionChecker(ctx context.Context, r *http.Request, e
+ 	actualDetails := details.actualDetails()
+ 	peerCertificates, apiCert := s.clientCertificates(r, actualDetails)
+ 
++	// Convert the details once rather than per object, the client controls the size of both.
++	scriptletDetails, err := authScriptlet.AuthorizationDetails(actualDetails, peerCertificates, apiCert)
++	if err != nil {
++		logger.Error("Authorization scriptlet execution failed", logger.Ctx{"err": err})
++		return allowFunc(false), nil
++	}
++
+ 	permissionChecker := func(o Object) bool {
+-		authorized, err := authScriptlet.AuthorizationRun(logger.Log, actualDetails, peerCertificates, apiCert, o.String(), string(entitlement))
++		authorized, err := authScriptlet.AuthorizationRun(logger.Log, scriptletDetails, o.String(), string(entitlement))
+ 		if err != nil {
+ 			logger.Error("Authorization scriptlet execution failed", logger.Ctx{"err": err})
+ 			return false
+diff --git a/internal/server/scriptlet/auth/auth.go b/internal/server/scriptlet/auth/auth.go
+index 26b4363f54..0cbb6f7fef 100644
+--- a/internal/server/scriptlet/auth/auth.go
++++ b/internal/server/scriptlet/auth/auth.go
+@@ -15,8 +15,30 @@ import (
+ 	"github.com/lxc/incus/v7/shared/scriptlet"
+ )
+ 
+-// AuthorizationRun runs the authorization scriptlet.
+-func AuthorizationRun(l logger.Logger, details *common.RequestDetails, peerCertificates []*x509.Certificate, apiCertificate *api.CertificatePut, object string, entitlement string) (bool, error) {
++// AuthorizationDetails converts the request details for AuthorizationRun, frozen so that several runs can share them.
++func AuthorizationDetails(details *common.RequestDetails, peerCertificates []*x509.Certificate, apiCertificate *api.CertificatePut) (starlark.Value, error) {
++	extendedDetails := struct {
++		*common.RequestDetails
++		Chain       []*x509.Certificate
++		Certificate *api.CertificatePut
++	}{
++		details,
++		peerCertificates,
++		apiCertificate,
++	}
++
++	detailsv, err := scriptlet.StarlarkMarshal(extendedDetails)
++	if err != nil {
++		return nil, fmt.Errorf("Marshalling details failed: %w", err)
++	}
++
++	detailsv.Freeze()
++
++	return detailsv, nil
++}
++
++// AuthorizationRun runs the authorization scriptlet on details obtained from AuthorizationDetails.
++func AuthorizationRun(l logger.Logger, details starlark.Value, object string, entitlement string) (bool, error) {
+ 	logFunc := log.CreateLogger(l, "Authorization scriptlet")
+ 
+ 	// Remember to match the entries in scriptletLoad.AuthorizationCompile() with this list so Starlark can
+@@ -45,26 +67,11 @@ func AuthorizationRun(l logger.Logger, details *common.RequestDetails, peerCerti
+ 		return false, errors.New("Scriptlet missing authorize function")
+ 	}
+ 
+-	extendedDetails := struct {
+-		*common.RequestDetails
+-		Chain       []*x509.Certificate
+-		Certificate *api.CertificatePut
+-	}{
+-		details,
+-		peerCertificates,
+-		apiCertificate,
+-	}
+-
+-	detailsv, err := scriptlet.StarlarkMarshal(extendedDetails)
+-	if err != nil {
+-		return false, fmt.Errorf("Marshalling details failed: %w", err)
+-	}
+-
+ 	// Call starlark function from Go.
+ 	v, err := starlark.Call(thread, authorizer, nil, []starlark.Tuple{
+ 		{
+ 			starlark.String("details"),
+-			detailsv,
++			details,
+ 		}, {
+ 			starlark.String("object"),
+ 			starlark.String(object),
+diff --git a/shared/scriptlet/marshal.go b/shared/scriptlet/marshal.go
+index 4b1a36a179..364771ec60 100644
+--- a/shared/scriptlet/marshal.go
++++ b/shared/scriptlet/marshal.go
+@@ -28,6 +28,7 @@ func (s *starlarkObject) String() string {
+ 
+ // Freeze freezes the starlark object.
+ func (s *starlarkObject) Freeze() {
++	s.d.Freeze()
+ }
+ 
+ // Hash returns a hash of the starlark object.
+diff --git a/shared/scriptlet/marshal_test.go b/shared/scriptlet/marshal_test.go
+index e268599a66..28175fc9b8 100644
+--- a/shared/scriptlet/marshal_test.go
++++ b/shared/scriptlet/marshal_test.go
+@@ -232,3 +232,18 @@ func TestStarlarkMarshal(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// TestStarlarkObjectFreeze checks that freezing a marshalled struct also freezes what it holds.
++func TestStarlarkObjectFreeze(t *testing.T) {
++	type Inner struct {
++		Config *starlark.Dict
++	}
++
++	config := starlark.NewDict(1)
++
++	sv, err := StarlarkMarshal(struct{ Inner Inner }{Inner: Inner{Config: config}})
++	assert.NoError(t, err)
++
++	sv.Freeze()
++	assert.Error(t, config.SetKey(starlark.String("name"), starlark.String("foo")))
++}

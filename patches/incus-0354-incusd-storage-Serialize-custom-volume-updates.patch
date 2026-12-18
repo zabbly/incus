@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:01:49 -0500
+Subject: [PATCH] incusd/storage: Serialize custom volume updates
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 78232ca515b5fffeb136b23297c5f9519ebd4557)
+---
+ internal/server/storage/backend.go | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index bc9cd0ed2c..daea5d93d1 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -6453,6 +6453,14 @@ func (b *backend) UpdateCustomVolume(projectName string, volName string, newDesc
+ 	// Get the volume name on storage.
+ 	volStorageName := project.StorageVolume(projectName, volName)
+ 
++	// Serialize updates so that one can't record a config the other has since changed on storage.
++	unlock, err := locking.Lock(context.TODO(), drivers.OperationLockName("UpdateCustomVolume", b.name, drivers.VolumeTypeCustom, "", volStorageName))
++	if err != nil {
++		return err
++	}
++
++	defer unlock()
++
+ 	// Get current config to compare what has changed.
+ 	curVol, err := VolumeDBGet(b, projectName, volName, drivers.VolumeTypeCustom)
+ 	if err != nil {

@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:57:54 -0500
+Subject: [PATCH] incusd/storage: Stop forkfile when renaming a custom volume
+ or snapshot
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit e148da271e3846e850e667f5ad9f769861244d36)
+---
+ internal/server/storage/backend.go        | 30 +++++++++++++++++++++++
+ internal/server/storage/drivers/volume.go | 14 +++++++++++
+ 2 files changed, 44 insertions(+)
+
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index bad40785b6..24cc291fad 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -6403,6 +6403,28 @@ func (b *backend) RenameCustomVolume(projectName string, volName string, newVolN
+ 
+ 	vol := b.GetVolume(drivers.VolumeTypeCustom, drivers.ContentType(volume.ContentType), volStorageName, volume.Config)
+ 
++	// Stop forkfile for the volume and its snapshots during the rename, it's found by name.
++	forkfileVols := []drivers.Volume{vol}
++	for _, srcSnapshot := range snapshots {
++		forkfileVols = append(forkfileVols, b.GetVolume(drivers.VolumeTypeCustom, vol.ContentType(), project.StorageVolume(projectName, srcSnapshot.Name), nil))
++	}
++
++	forkfileUnlocks := make([]locking.UnlockFunc, 0, len(forkfileVols))
++	defer func() {
++		for _, forkfileUnlock := range forkfileUnlocks {
++			forkfileUnlock()
++		}
++	}()
++
++	for _, forkfileVol := range forkfileVols {
++		forkfileUnlock, err := forkfileVol.LockForkfile()
++		if err != nil {
++			return err
++		}
++
++		forkfileUnlocks = append(forkfileUnlocks, forkfileUnlock)
++	}
++
+ 	err = b.driver.RenameVolume(vol, newVolStorageName, op)
+ 	if err != nil {
+ 		return err
+@@ -7319,6 +7341,14 @@ func (b *backend) RenameCustomVolumeSnapshot(projectName, volName string, newSna
+ 	vol := b.GetVolume(drivers.VolumeTypeCustom, drivers.ContentType(volume.ContentType), volStorageName, volume.Config)
+ 	newVolName := drivers.GetSnapshotVolumeName(parentName, newSnapshotName)
+ 
++	// Stop forkfile during the rename, it's found by name.
++	forkfileUnlock, err := vol.LockForkfile()
++	if err != nil {
++		return err
++	}
++
++	defer forkfileUnlock()
++
+ 	if parentVolume.Config["block.type"] == drivers.BlockVolumeTypeQcow2 {
+ 		parentVol := b.GetVolume(drivers.VolumeTypeCustom, drivers.ContentType(parentVolume.ContentType), project.StorageVolume(projectName, parentName), parentVolume.Config)
+ 		err = b.qcow2RenameSnapshot(parentVol, vol, newVolName, projectName, op)
+diff --git a/internal/server/storage/drivers/volume.go b/internal/server/storage/drivers/volume.go
+index 3ce512ed91..28f5513f75 100644
+--- a/internal/server/storage/drivers/volume.go
++++ b/internal/server/storage/drivers/volume.go
+@@ -796,6 +796,20 @@ func (v Volume) StopForkfile() {
+ 	_ = p.Signal(int64(unix.SIGKILL))
+ }
+ 
++// LockForkfile stops any running forkfile and prevents a new one until the returned function is called.
++func (v Volume) LockForkfile() (locking.UnlockFunc, error) {
++	// Lock to avoid concurrent spawning.
++	spawnUnlock, err := locking.Lock(context.TODO(), v.forkfileLockName())
++	if err != nil {
++		return nil, err
++	}
++
++	// Forcefully stop any forkfile process if running.
++	v.StopForkfile()
++
++	return spawnUnlock, nil
++}
++
+ // FileSFTPConn returns a connection to the forkfile handler.
+ func (v Volume) FileSFTPConn(s *state.State) (net.Conn, error) {
+ 	// Wait for any in-progress operation that is still putting this volume's content in place.

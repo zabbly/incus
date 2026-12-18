@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:49:25 -0500
+Subject: [PATCH] incusd/storage/s3: Check reserved object names on the cleaned
+ key and cap metadata files
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4ffe5e2da9ebe90f9bf2c4aa1ba32c3c0772dacf)
+---
+ internal/server/storage/s3/local/meta.go   | 16 +++++++++++++++-
+ internal/server/storage/s3/local/object.go |  9 ++++++---
+ 2 files changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/internal/server/storage/s3/local/meta.go b/internal/server/storage/s3/local/meta.go
+index f8b337f554..3fa150f208 100644
+--- a/internal/server/storage/s3/local/meta.go
++++ b/internal/server/storage/s3/local/meta.go
+@@ -16,6 +16,9 @@ import (
+ // metaSuffix is appended to the data filename to form the metadata.
+ const metaSuffix = ".meta"
+ 
++// maxMetaSize is well above what request headers can produce.
++const maxMetaSize = 8 * 1024 * 1024
++
+ // objectMeta is the metadata stored alongside object data files.
+ type objectMeta struct {
+ 	ContentType string            `json:"content_type,omitempty"`
+@@ -26,11 +29,22 @@ type objectMeta struct {
+ }
+ 
+ func readMeta(metaPath string) (*objectMeta, error) {
+-	b, err := os.ReadFile(metaPath)
++	f, err := os.Open(metaPath)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
++	defer logger.WarnOnError(f.Close, "Failed to close file")
++
++	b, err := io.ReadAll(io.LimitReader(f, maxMetaSize+1))
++	if err != nil {
++		return nil, err
++	}
++
++	if len(b) > maxMetaSize {
++		return nil, errors.New("Object metadata is too large")
++	}
++
+ 	m := &objectMeta{}
+ 	err = json.Unmarshal(b, m)
+ 	if err != nil {
+diff --git a/internal/server/storage/s3/local/object.go b/internal/server/storage/s3/local/object.go
+index 5a6f4437aa..97234e299a 100644
+--- a/internal/server/storage/s3/local/object.go
++++ b/internal/server/storage/s3/local/object.go
+@@ -96,12 +96,15 @@ func (s *Server) objectPath(key string) (string, error) {
+ 		}
+ 	}
+ 
+-	first, _, _ := strings.Cut(key, "/")
+-	if first == uploadsSubdir || strings.HasSuffix(key, metaSuffix) {
++	// Check the name as it ends up on disk (no trailing or repeated slashes).
++	name := filepath.Clean(key)
++
++	first, _, _ := strings.Cut(name, "/")
++	if first == uploadsSubdir || strings.HasSuffix(name, metaSuffix) || strings.HasSuffix(name, metaSuffix+".tmp") {
+ 		return "", errors.New("Reserved object key")
+ 	}
+ 
+-	return filepath.Join(s.dataDir(), key), nil
++	return filepath.Join(s.dataDir(), name), nil
+ }
+ 
+ func (s *Server) headObject(w http.ResponseWriter, r *http.Request, key string) {

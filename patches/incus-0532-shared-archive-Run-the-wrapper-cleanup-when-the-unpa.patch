@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:49:41 -0500
+Subject: [PATCH] shared/archive: Run the wrapper cleanup when the unpacker
+ fails to start
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 69e8e8cb1c52027ad9cb8b021b4e17585b0ac2da)
+---
+ shared/archive/archive.go | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/shared/archive/archive.go b/shared/archive/archive.go
+index 9de36329bc..e75c580ca4 100644
+--- a/shared/archive/archive.go
++++ b/shared/archive/archive.go
+@@ -124,6 +124,11 @@ func CompressedTarReader(ctx context.Context, r io.ReadSeeker, unpacker []string
+ 		// Run the command.
+ 		err := cmd.Start()
+ 		if err != nil {
++			// The caller only gets the plain cancel function, so clean up here.
++			if cleanup != nil {
++				cleanup()
++			}
++
+ 			return nil, cancelFunc, subprocess.NewRunError(unpacker[0], unpacker[1:], err, nil, &buffer)
+ 		}
+ 

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:45:48 -0500
+Subject: [PATCH] incusd/network/acl: Create referenced OVN port groups
+ whenever rules get applied
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 2869f6641f4b131d1e35b9ac52ed7fbe22a1348c)
+---
+ internal/server/network/acl/acl_ovn.go | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/internal/server/network/acl/acl_ovn.go b/internal/server/network/acl/acl_ovn.go
+index f106a6ec86..6f63ffac52 100644
+--- a/internal/server/network/acl/acl_ovn.go
++++ b/internal/server/network/acl/acl_ovn.go
+@@ -421,11 +421,13 @@ func ovnEnsureACLs(s *state.State, l logger.Logger, client *ovn.NB, aclProjectNa
+ 		ovnAddReferencedACLs(aclStatus.aclInfo, referencedACLs)
+ 	}
+ 
+-	if reapplyRules {
+-		// Also add referenced ACLs in existing ACL rulesets if reapplying rules, as they may have changed.
+-		for _, aclStatus := range existingACLPortGroups {
+-			ovnAddReferencedACLs(aclStatus.aclInfo, referencedACLs)
++	// Also add referenced ACLs in existing ACL rulesets that are about to have their rules applied.
++	for _, aclStatus := range existingACLPortGroups {
++		if aclStatus.aclInfo == nil {
++			continue
+ 		}
++
++		ovnAddReferencedACLs(aclStatus.aclInfo, referencedACLs)
+ 	}
+ 
+ 	// Remove any references for our creation ACLs as we don't want to try and create them twice.

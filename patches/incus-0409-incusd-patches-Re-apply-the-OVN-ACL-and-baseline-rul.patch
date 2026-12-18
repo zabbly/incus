@@ -1,0 +1,369 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:51:26 -0500
+Subject: [PATCH] incusd/patches: Re-apply the OVN ACL and baseline rules
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 882b27d064b50d0dc5b99e42e36f5a3a36baad53)
+---
+ cmd/incusd/patches.go                         | 135 ++++++++++++++----
+ internal/server/network/acl/acl_ovn.go        |  85 +++++++++--
+ internal/server/network/ovn/ovn_nb_actions.go |  34 +++++
+ 3 files changed, 220 insertions(+), 34 deletions(-)
+
+diff --git a/cmd/incusd/patches.go b/cmd/incusd/patches.go
+index f1e1b54cf4..7314f4a830 100644
+--- a/cmd/incusd/patches.go
++++ b/cmd/incusd/patches.go
+@@ -116,6 +116,8 @@ var patches = []patch{
+ 	{name: "instance_devices_permissions", stage: patchPostDaemonStorage, run: patchInstanceDevicesPermissions},
+ 	{name: "auth_openfga_shared_networks_project", stage: patchPostNetworks, run: patchGenericAuthorization},
+ 	{name: "network_ovn_router_policy_uplink_spoofing", stage: patchPostDaemonStorage, run: patchGenericNetwork(patchNetworkOVNRouterPolicy)},
++	{name: "network_ovn_acl_rules", stage: patchPostDaemonStorage, run: patchGenericNetwork(patchNetworkOVNACLAddressSets)},
++	{name: "network_ovn_acl_direction", stage: patchPostDaemonStorage, run: patchGenericNetwork(patchNetworkOVNACLAddressSets)},
+ }
+ 
+ type patchRun func(name string, d *Daemon) error
+@@ -2303,7 +2305,52 @@ func patchNetworkOVNACLAddressSets(_ string, d *Daemon) error {
+ 		return errRetryNextTime
+ 	}
+ 
+-	// Re-apply the ACL rules on all ACL port groups.
++	// Update the baseline rules of the existing networks and find those with pre-split instance NIC default rules.
++	legacyNetworks := map[int64]string{}
++	for _, projectNetworks := range networks {
++		for netID, netInfo := range projectNetworks {
++			if netInfo.Type != "ovn" {
++				continue
++			}
++
++			intRouterIPs := []net.IP{}
++			for _, key := range []string{"ipv4.address", "ipv6.address"} {
++				intRouterIP, _, err := net.ParseCIDR(netInfo.Config[key])
++				if err == nil {
++					intRouterIPs = append(intRouterIPs, intRouterIP)
++				}
++			}
++
++			err = acl.OVNUpgradeNetworkBaselineRules(ovnnb, acl.OVNIntSwitchName(netID), acl.OVNIntSwitchRouterPortName(netID), intRouterIPs)
++			if errors.Is(err, ovn.ErrNotFound) {
++				continue
++			}
++
++			// The egress default rules can't be moved without the from-lport baseline rules.
++			if err != nil {
++				logger.Error("Failed updating OVN baseline ACL rules", logger.Ctx{"network": netInfo.Name, "err": err})
++
++				return errRetryNextTime
++			}
++
++			legacy, err := acl.OVNInstanceNICDefaultRulesNeedUpgrade(ovnnb, netID)
++			if errors.Is(err, ovn.ErrNotFound) {
++				continue
++			}
++
++			if err != nil {
++				logger.Error("Failed checking OVN instance NIC default ACL rules", logger.Ctx{"network": netInfo.Name, "err": err})
++
++				return errRetryNextTime
++			}
++
++			if legacy {
++				legacyNetworks[netID] = netInfo.Name
++			}
++		}
++	}
++
++	// Get the ACLs of all projects.
+ 	projectACLs := make(map[string][]dbCluster.NetworkACL)
+ 	err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 		projects, err := dbCluster.GetProjects(ctx, tx.Tx())
+@@ -2326,42 +2373,82 @@ func patchNetworkOVNACLAddressSets(_ string, d *Daemon) error {
+ 		return err
+ 	}
+ 
+-	for projectName, networkACLs := range projectACLs {
+-		aclNameIDs := make(map[string]int64, len(networkACLs))
+-		for _, networkACL := range networkACLs {
+-			aclNameIDs[networkACL.Name] = int64(networkACL.ID)
+-		}
+-
+-		for _, networkACL := range networkACLs {
+-			// Get networks using this ACL directly or via a NIC.
+-			aclNets := map[string]acl.NetworkACLUsage{}
+-			err = acl.NetworkUsage(s, projectName, []string{networkACL.Name}, aclNets)
+-			if err != nil {
+-				return fmt.Errorf("Failed getting ACL network usage: %w", err)
++	reapplyACLs := func(transitional bool) error {
++		for projectName, networkACLs := range projectACLs {
++			aclNameIDs := make(map[string]int64, len(networkACLs))
++			for _, networkACL := range networkACLs {
++				aclNameIDs[networkACL.Name] = int64(networkACL.ID)
+ 			}
+ 
+-			aclOVNNets := map[string]acl.NetworkACLUsage{}
+-			for k, v := range aclNets {
+-				if v.Type != "ovn" {
++			for _, networkACL := range networkACLs {
++				// Get networks using this ACL directly or via a NIC.
++				aclNets := map[string]acl.NetworkACLUsage{}
++				err = acl.NetworkUsage(s, projectName, []string{networkACL.Name}, aclNets)
++				if err != nil {
++					return fmt.Errorf("Failed getting ACL network usage: %w", err)
++				}
++
++				aclOVNNets := map[string]acl.NetworkACLUsage{}
++				for k, v := range aclNets {
++					if v.Type != "ovn" {
++						continue
++					}
++
++					aclOVNNets[k] = v
++				}
++
++				if len(aclOVNNets) < 1 {
+ 					continue
+ 				}
+ 
+-				aclOVNNets[k] = v
+-			}
++				var cleanup revert.Hook
++				if transitional {
++					cleanup, err = acl.OVNEnsureACLsTransitional(s, logger.AddContext(logger.Ctx{}), ovnnb, projectName, aclNameIDs, aclOVNNets, []string{networkACL.Name})
++				} else {
++					cleanup, err = acl.OVNEnsureACLs(s, logger.AddContext(logger.Ctx{}), ovnnb, projectName, aclNameIDs, aclOVNNets, []string{networkACL.Name}, true)
++				}
+ 
+-			if len(aclOVNNets) < 1 {
+-				continue
++				// An ACL that can't be applied mustn't prevent startup.
++				if err != nil {
++					logger.Warn("Failed ensuring ACL is configured in OVN", logger.Ctx{"project": projectName, "networkACL": networkACL.Name, "err": err})
++
++					continue
++				}
++
++				reverter.Add(cleanup)
+ 			}
++		}
+ 
+-			cleanup, err := acl.OVNEnsureACLs(s, logger.AddContext(logger.Ctx{}), ovnnb, projectName, aclNameIDs, aclOVNNets, []string{networkACL.Name}, true)
++		return nil
++	}
++
++	// Egress rules and default rules used to be to-lport rules, they are now from-lport ones.
++	// To avoid NICs ever being left with a default rule in one direction and their egress rules in the other,
++	// first add the from-lport egress rules, then move the NIC default rules and only then drop the to-lport egress rules.
++	if len(legacyNetworks) > 0 {
++		err = reapplyACLs(true)
++		if err != nil {
++			return err
++		}
++
++		for netID, netName := range legacyNetworks {
++			err = acl.OVNUpgradeInstanceNICDefaultRules(ovnnb, netID)
+ 			if err != nil {
+-				return fmt.Errorf("Failed ensuring ACL %q is configured in OVN: %w", networkACL.Name, err)
+-			}
++				logger.Error("Failed moving OVN instance NIC default ACL rules", logger.Ctx{"network": netName, "err": err})
+ 
+-			reverter.Add(cleanup)
++				// Keep the egress rules in both directions until all NICs are moved.
++				reverter.Success()
++				return errRetryNextTime
++			}
+ 		}
+ 	}
+ 
++	// Re-apply the ACL rules on all ACL port groups.
++	err = reapplyACLs(false)
++	if err != nil {
++		return err
++	}
++
+ 	reverter.Success()
+ 	return nil
+ }
+diff --git a/internal/server/network/acl/acl_ovn.go b/internal/server/network/acl/acl_ovn.go
+index cb07a1effe..6a9e9de55d 100644
+--- a/internal/server/network/acl/acl_ovn.go
++++ b/internal/server/network/acl/acl_ovn.go
+@@ -1129,6 +1129,33 @@ func ovnRuleSubjectToOVNACLMatch(s *state.State, direction string, aclNameIDs ma
+ 	return strings.Join(fieldParts, " || "), allRule, networkSpecific, networkPeersNeeded, nil
+ }
+ 
++// ovnBaselineRouterSolicitationMatch returns the match for IPv6 router solicitations to the router.
++func ovnBaselineRouterSolicitationMatch(routerPortName ovn.OVNSwitchPort) string {
++	return fmt.Sprintf(`outport == "%s" && ip6.dst == ff02::2 && nd_rs`, routerPortName)
++}
++
++// ovnBaselineDHCPMatch returns the match for broadcast and multicast DHCP requests to the router.
++func ovnBaselineDHCPMatch(routerPortName ovn.OVNSwitchPort) string {
++	return fmt.Sprintf(`outport == "%s" && ((ip4.dst == 255.255.255.255 && udp.dst == 67) || (ip6.dst == ff02::1:2 && udp.dst == 547))`, routerPortName)
++}
++
++// ovnBaselineRouterDHCPRule returns the rule allowing unicast DHCP to an internal router IP.
++func ovnBaselineRouterDHCPRule(routerPortName ovn.OVNSwitchPort, routerIP net.IP) ovn.OVNACLRule {
++	ipVersion := 4
++	dhcpPort := 67
++	if routerIP.To4() == nil {
++		ipVersion = 6
++		dhcpPort = 547
++	}
++
++	return ovn.OVNACLRule{
++		Direction: "to-lport",
++		Action:    "allow",
++		Priority:  ovnACLPrioritySwitchAllow,
++		Match:     fmt.Sprintf(`outport == "%s" && ip%d.dst == %s && udp.dst == %d`, routerPortName, ipVersion, routerIP, dhcpPort),
++	}
++}
++
+ // ovnBaselineEgressRules returns the from-lport counterparts of the baseline rules for traffic sent by the NICs.
+ func ovnBaselineEgressRules(routerPortName ovn.OVNSwitchPort, rules []ovn.OVNACLRule) []ovn.OVNACLRule {
+ 	egressRules := make([]ovn.OVNACLRule, 0, len(rules))
+@@ -1148,6 +1175,51 @@ func ovnBaselineEgressRules(routerPortName ovn.OVNSwitchPort, rules []ovn.OVNACL
+ 	return egressRules
+ }
+ 
++// OVNUpgradeNetworkBaselineRules narrows the DHCP and router solicitation baseline rules of an existing switch.
++// It also adds the from-lport baseline rules if missing.
++func OVNUpgradeNetworkBaselineRules(client *ovn.NB, switchName ovn.OVNSwitch, routerPortName ovn.OVNSwitchPort, intRouterIPs []net.IP) error {
++	rules, err := client.GetLogicalSwitchACLRules(context.TODO(), switchName)
++	if err != nil {
++		return err
++	}
++
++	// The from-lport rules are derived from the to-lport ones.
++	existingRules := len(rules)
++	rules = slices.DeleteFunc(rules, func(rule ovn.OVNACLRule) bool { return rule.Direction != "to-lport" })
++
++	oldRouterSolicitationMatch := fmt.Sprintf(`outport == "%s" && nd_rs`, routerPortName)
++	oldDHCPMatch := fmt.Sprintf(`outport == "%s" && ((ip4 && udp.dst == 67) || (ip6 && udp.dst == 547))`, routerPortName)
++
++	changed := false
++	for i, rule := range rules {
++		switch rule.Match {
++		case oldRouterSolicitationMatch:
++			rules[i].Match = ovnBaselineRouterSolicitationMatch(routerPortName)
++			changed = true
++		case oldDHCPMatch:
++			rules[i].Match = ovnBaselineDHCPMatch(routerPortName)
++			changed = true
++
++			for _, intRouterIP := range intRouterIPs {
++				rules = append(rules, ovnBaselineRouterDHCPRule(routerPortName, intRouterIP))
++			}
++		}
++	}
++
++	rules = append(rules, ovnBaselineEgressRules(routerPortName, rules)...)
++
++	if !changed && len(rules) == existingRules {
++		return nil
++	}
++
++	err = client.UpdateLogicalSwitchACLRules(context.TODO(), switchName, rules...)
++	if err != nil {
++		return fmt.Errorf("Failed applying baseline ACL rules to logical switch %q: %w", switchName, err)
++	}
++
++	return nil
++}
++
+ // OVNApplyNetworkBaselineRules applies preset baseline logical switch rules to a allow access to network services.
+ func OVNApplyNetworkBaselineRules(client *ovn.NB, switchName ovn.OVNSwitch, routerPortName ovn.OVNSwitchPort, intRouterIPs []*net.IPNet, dnsIPs []net.IP) error {
+ 	rules := []ovn.OVNACLRule{
+@@ -1167,7 +1239,7 @@ func OVNApplyNetworkBaselineRules(client *ovn.NB, switchName ovn.OVNSwitch, rout
+ 			Direction: "to-lport",
+ 			Action:    "allow",
+ 			Priority:  ovnACLPrioritySwitchAllow,
+-			Match:     fmt.Sprintf(`outport == "%s" && ip6.dst == ff02::2 && nd_rs`, routerPortName), // IPv6 router solicitation to router.
++			Match:     ovnBaselineRouterSolicitationMatch(routerPortName), // IPv6 router solicitation to router.
+ 		},
+ 		{
+ 			Direction: "to-lport",
+@@ -1185,7 +1257,7 @@ func OVNApplyNetworkBaselineRules(client *ovn.NB, switchName ovn.OVNSwitch, rout
+ 			Direction: "to-lport",
+ 			Action:    "allow",
+ 			Priority:  ovnACLPrioritySwitchAllow,
+-			Match:     fmt.Sprintf(`outport == "%s" && ((ip4.dst == 255.255.255.255 && udp.dst == 67) || (ip6.dst == ff02::1:2 && udp.dst == 547))`, routerPortName), // DHCP broadcast/multicast to router.
++			Match:     ovnBaselineDHCPMatch(routerPortName), // DHCP broadcast/multicast to router.
+ 		},
+ 		// These 3 rules allow packets sent by the ACL when matching a reject rule. It is very important
+ 		// that they are allowed when no stateful rules are in use, otherwise a bug in OVN causes it to
+@@ -1216,12 +1288,10 @@ func OVNApplyNetworkBaselineRules(client *ovn.NB, switchName ovn.OVNSwitch, rout
+ 		ipVersion := 4
+ 		icmpPingType := 8
+ 		icmpPingReplyType := 0
+-		dhcpPort := 67
+ 		if intRouterIP.IP.To4() == nil {
+ 			ipVersion = 6
+ 			icmpPingType = 128
+ 			icmpPingReplyType = 129
+-			dhcpPort = 547
+ 		}
+ 
+ 		rules = append(
+@@ -1238,12 +1308,7 @@ func OVNApplyNetworkBaselineRules(client *ovn.NB, switchName ovn.OVNSwitch, rout
+ 				Priority:  ovnACLPrioritySwitchAllow,
+ 				Match:     fmt.Sprintf(`inport == "%s" && icmp%d.type == %d && ip%d.src == %s`, routerPortName, ipVersion, icmpPingReplyType, ipVersion, intRouterIP.IP),
+ 			},
+-			ovn.OVNACLRule{
+-				Direction: "to-lport",
+-				Action:    "allow",
+-				Priority:  ovnACLPrioritySwitchAllow,
+-				Match:     fmt.Sprintf(`outport == "%s" && ip%d.dst == %s && udp.dst == %d`, routerPortName, ipVersion, intRouterIP.IP, dhcpPort),
+-			},
++			ovnBaselineRouterDHCPRule(routerPortName, intRouterIP.IP),
+ 		)
+ 	}
+ 
+diff --git a/internal/server/network/ovn/ovn_nb_actions.go b/internal/server/network/ovn/ovn_nb_actions.go
+index abe417baa7..dddaa1dc90 100644
+--- a/internal/server/network/ovn/ovn_nb_actions.go
++++ b/internal/server/network/ovn/ovn_nb_actions.go
+@@ -1853,6 +1853,40 @@ func (o *NB) UpdateLogicalSwitchACLRules(ctx context.Context, switchName OVNSwit
+ 	return nil
+ }
+ 
++// GetLogicalSwitchACLRules returns the ACL rules applied directly to a logical switch.
++func (o *NB) GetLogicalSwitchACLRules(ctx context.Context, switchName OVNSwitch) ([]OVNACLRule, error) {
++	ls, err := o.GetLogicalSwitch(ctx, switchName)
++	if err != nil {
++		return nil, err
++	}
++
++	rules := make([]OVNACLRule, 0, len(ls.ACLs))
++	for _, aclUUID := range ls.ACLs {
++		acl := ovnNB.ACL{UUID: aclUUID}
++
++		err = o.get(ctx, &acl)
++		if err != nil {
++			return nil, err
++		}
++
++		rule := OVNACLRule{
++			Direction: acl.Direction,
++			Action:    acl.Action,
++			Match:     acl.Match,
++			Priority:  acl.Priority,
++			Log:       acl.Log,
++		}
++
++		if acl.Name != nil {
++			rule.LogName = *acl.Name
++		}
++
++		rules = append(rules, rule)
++	}
++
++	return rules, nil
++}
++
+ // logicalSwitchPortQoSRules returns the QoS rule UUIDs belonging to a logical switch port.
+ func (o *NB) logicalSwitchPortQoSRules(ctx context.Context, portName OVNSwitchPort) ([]string, error) {
+ 	var qosRules []ovnNB.QoS

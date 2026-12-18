@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:20:51 -0500
+Subject: [PATCH] incusd/network: Don't treat path-like names as host
+ interfaces
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit a180226f921a66972172dc6926ee9e189cdb6879)
+---
+ internal/server/network/network_utils.go | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/internal/server/network/network_utils.go b/internal/server/network/network_utils.go
+index 9e6945f61e..65408402f8 100644
+--- a/internal/server/network/network_utils.go
++++ b/internal/server/network/network_utils.go
+@@ -1252,6 +1252,11 @@ func InterfaceRemove(nic string) error {
+ 
+ // InterfaceExists returns true if network interface exists.
+ func InterfaceExists(nic string) bool {
++	// Path-like names can't be interfaces.
++	if nic == "." || nic == ".." || strings.Contains(nic, "/") {
++		return false
++	}
++
+ 	if nic != "" && util.PathExists(fmt.Sprintf("/sys/class/net/%s", nic)) {
+ 		return true
+ 	}

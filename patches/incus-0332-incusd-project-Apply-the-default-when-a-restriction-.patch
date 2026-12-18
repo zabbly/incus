@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:47:48 -0500
+Subject: [PATCH] incusd/project: Apply the default when a restriction is being
+ unset
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 11adb48716f7582e4e188ade16eed04c8bb8243b)
+---
+ internal/server/project/permissions.go | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/internal/server/project/permissions.go b/internal/server/project/permissions.go
+index e3464c5be4..847f714c18 100644
+--- a/internal/server/project/permissions.go
++++ b/internal/server/project/permissions.go
+@@ -803,9 +803,10 @@ func checkRestrictions(project api.Project, instances []api.Instance, profiles [
+ 		// Check if this particular restriction is defined explicitly in the project config.
+ 		// If not, use the default value. Assign to local var so it doesn't change to the default value of
+ 		// another restriction by time check functions run.
++		// An empty value means the key is being unset, so the default value applies then too.
+ 		restrictionKey := i
+-		restrictionValue, ok := project.Config[restrictionKey]
+-		if !ok {
++		restrictionValue := project.Config[restrictionKey]
++		if restrictionValue == "" {
+ 			restrictionValue = allRestrictions[restrictionKey]
+ 		}
+ 
+@@ -2235,8 +2236,9 @@ func projectHasRestriction(project *api.Project, restrictionKey string, blockVal
+ 		return false
+ 	}
+ 
+-	restrictionValue, ok := project.Config[restrictionKey]
+-	if !ok {
++	// An empty value is the same as an unset key.
++	restrictionValue := project.Config[restrictionKey]
++	if restrictionValue == "" {
+ 		restrictionValue = allRestrictions[restrictionKey]
+ 	}
+ 

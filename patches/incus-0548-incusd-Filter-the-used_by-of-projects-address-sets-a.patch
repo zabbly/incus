@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Wed, 2 Dec 2026 20:55:24 -0500
+Subject: [PATCH] incusd: Filter the used_by of projects, address sets and
+ network peers
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 1da7b917f41fe2fc1f287b1006ed0366702cee6f)
+---
+ cmd/incusd/api_project.go              | 37 +++++++++++++++++---------
+ cmd/incusd/network_address_sets.go     |  7 +++--
+ cmd/incusd/network_peers.go            |  6 +++--
+ internal/server/project/permissions.go | 33 ++++++++++++++++++++++-
+ 4 files changed, 65 insertions(+), 18 deletions(-)
+
+diff --git a/cmd/incusd/api_project.go b/cmd/incusd/api_project.go
+index c25623339d..33b3d877fd 100644
+--- a/cmd/incusd/api_project.go
++++ b/cmd/incusd/api_project.go
+@@ -184,7 +184,7 @@ func projectsGet(d *Daemon, r *http.Request) response.Response {
+ 		return response.InternalError(err)
+ 	}
+ 
+-	filtered := make([]api.Project, 0)
++	loaded := make([]api.Project, 0)
+ 	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 		projects, err := cluster.GetProjects(ctx, tx.Tx())
+ 		if err != nil {
+@@ -206,18 +206,7 @@ func projectsGet(d *Daemon, r *http.Request) response.Response {
+ 				return err
+ 			}
+ 
+-			if clauses != nil && len(clauses.Clauses) > 0 {
+-				match, err := filter.Match(*apiProject, *clauses)
+-				if err != nil {
+-					return err
+-				}
+-
+-				if !match {
+-					continue
+-				}
+-			}
+-
+-			filtered = append(filtered, *apiProject)
++			loaded = append(loaded, *apiProject)
+ 		}
+ 
+ 		return nil
+@@ -226,6 +215,25 @@ func projectsGet(d *Daemon, r *http.Request) response.Response {
+ 		return response.SmartError(err)
+ 	}
+ 
++	filtered := make([]api.Project, 0, len(loaded))
++	for _, apiProject := range loaded {
++		// Only show what the caller can view.
++		apiProject.UsedBy = projecthelpers.FilterUsedBy(s.Authorizer, r, apiProject.UsedBy)
++
++		if clauses != nil && len(clauses.Clauses) > 0 {
++			match, err := filter.Match(apiProject, *clauses)
++			if err != nil {
++				return response.SmartError(err)
++			}
++
++			if !match {
++				continue
++			}
++		}
++
++		filtered = append(filtered, apiProject)
++	}
++
+ 	if recursion {
+ 		return response.SyncResponse(true, filtered)
+ 	}
+@@ -535,6 +543,9 @@ func projectGet(d *Daemon, r *http.Request) response.Response {
+ 		return response.SmartError(err)
+ 	}
+ 
++	// Only show what the caller can view.
++	project.UsedBy = projecthelpers.FilterUsedBy(s.Authorizer, r, project.UsedBy)
++
+ 	etag := []any{
+ 		project.Description,
+ 		project.Config,
+diff --git a/cmd/incusd/network_address_sets.go b/cmd/incusd/network_address_sets.go
+index 52f3d07936..46af34dc80 100644
+--- a/cmd/incusd/network_address_sets.go
++++ b/cmd/incusd/network_address_sets.go
+@@ -229,7 +229,8 @@ func networkAddressSetsGet(d *Daemon, r *http.Request) response.Response {
+ 			}
+ 
+ 			netAddressSetInfo := netAddressSet.Info()
+-			netAddressSetInfo.UsedBy, _ = netAddressSet.UsedBy() // Ignore errors in UsedBy, will return nil.
++			usedBy, _ := netAddressSet.UsedBy() // Ignore errors in UsedBy, will return nil.
++			netAddressSetInfo.UsedBy = project.FilterUsedBy(s.Authorizer, r, usedBy)
+ 			if clauses != nil && len(clauses.Clauses) > 0 {
+ 				match, err := filter.Match(*netAddressSetInfo, *clauses)
+ 				if err != nil {
+@@ -471,11 +472,13 @@ func networkAddressSetGet(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	info := netAddrSet.Info()
+-	info.UsedBy, err = netAddrSet.UsedBy()
++	usedBy, err := netAddrSet.UsedBy()
+ 	if err != nil {
+ 		return response.SmartError(err)
+ 	}
+ 
++	info.UsedBy = project.FilterUsedBy(s.Authorizer, r, usedBy)
++
+ 	return response.SyncResponseETag(true, info, netAddrSet.Etag())
+ }
+ 
+diff --git a/cmd/incusd/network_peers.go b/cmd/incusd/network_peers.go
+index 98b979a895..129b4b9e6b 100644
+--- a/cmd/incusd/network_peers.go
++++ b/cmd/incusd/network_peers.go
+@@ -235,7 +235,8 @@ func networkPeersGet(d *Daemon, r *http.Request) response.Response {
+ 		}
+ 
+ 		for _, peer := range peers {
+-			peer.UsedBy, _ = n.PeerUsedBy(peer.Name)
++			usedBy, _ := n.PeerUsedBy(peer.Name)
++			peer.UsedBy = project.FilterUsedBy(s.Authorizer, r, usedBy)
+ 
+ 			if clauses != nil && len(clauses.Clauses) > 0 {
+ 				match, err := filter.Match(*peer, *clauses)
+@@ -581,7 +582,8 @@ func networkPeerGet(d *Daemon, r *http.Request) response.Response {
+ 		return response.SmartError(err)
+ 	}
+ 
+-	peer.UsedBy, _ = n.PeerUsedBy(peer.Name)
++	usedBy, _ := n.PeerUsedBy(peer.Name)
++	peer.UsedBy = project.FilterUsedBy(s.Authorizer, r, usedBy)
+ 
+ 	return response.SyncResponseETag(true, peer, peer.Etag())
+ }
+diff --git a/internal/server/project/permissions.go b/internal/server/project/permissions.go
+index abf8659be1..bf173a6cc6 100644
+--- a/internal/server/project/permissions.go
++++ b/internal/server/project/permissions.go
+@@ -2294,7 +2294,18 @@ func FilterUsedBy(authorizer auth.Authorizer, r *http.Request, entries []string)
+ 
+ 		entityType, projectName, location, pathArgs, err := cluster.URLToEntityType(entry)
+ 		if err != nil {
+-			// Network peers aren't an entity type, they follow their network.
++			// Network peers and zones aren't entity types.
++			zoneName, zoneProject, isZone := networkZoneURL(entry)
++			if isZone {
++				err = authorizer.CheckPermission(r.Context(), r, auth.ObjectNetworkZone(zoneProject, zoneName), auth.EntitlementCanView)
++				if err == nil {
++					usedBy = append(usedBy, entry)
++				}
++
++				continue
++			}
++
++			// Peers follow their network.
+ 			networkName, networkProject, ok := networkPeerURL(entry)
+ 			if !ok {
+ 				continue
+@@ -2361,6 +2372,26 @@ func networkPeerURL(entry string) (string, string, bool) {
+ 	return parts[2], projectName, true
+ }
+ 
++// networkZoneURL returns the name and project of a network zone URL.
++func networkZoneURL(entry string) (string, string, bool) {
++	u, err := url.Parse(entry)
++	if err != nil {
++		return "", "", false
++	}
++
++	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
++	if len(parts) != 3 || parts[1] != "network-zones" {
++		return "", "", false
++	}
++
++	projectName := u.Query().Get("project")
++	if projectName == "" {
++		projectName = api.ProjectDefaultName
++	}
++
++	return parts[2], projectName, true
++}
++
+ // Return true if particular restriction in project is violated.
+ func projectHasRestriction(project *api.Project, restrictionKey string, blockValue string) bool {
+ 	if util.IsFalseOrEmpty(project.Config["restricted"]) {

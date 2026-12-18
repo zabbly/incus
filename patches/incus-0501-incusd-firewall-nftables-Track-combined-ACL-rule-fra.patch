@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:23:10 -0500
+Subject: [PATCH] incusd/firewall/nftables: Track combined ACL rule fragments
+ in a map
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit edb921039deccaa7a7c54b2a5eef3ce62ac641fd)
+---
+ .../firewall/drivers/drivers_nftables.go      | 21 +++++++++----------
+ 1 file changed, 10 insertions(+), 11 deletions(-)
+
+diff --git a/internal/server/firewall/drivers/drivers_nftables.go b/internal/server/firewall/drivers/drivers_nftables.go
+index 5582582f6d..2ec14e9dc6 100644
+--- a/internal/server/firewall/drivers/drivers_nftables.go
++++ b/internal/server/firewall/drivers/drivers_nftables.go
+@@ -1197,23 +1197,22 @@ func (d Nftables) aclRuleCriteriaToRules(networkName string, ipVersion uint, rul
+ 		if len(ruleFragments) > 0 {
+ 			// Combine each existing fragment with each destination fragment.
+ 			var combined [][]string
+-			contains := func(fragMap [][]string, item []string) bool {
+-				for _, s := range fragMap {
+-					if strings.Join(s, " ") == strings.Join(item, " ") {
+-						return true
+-					}
+-				}
+-
+-				return false
+-			}
++			seen := make(map[string]struct{})
+ 
+ 			for _, frag := range ruleFragments {
+ 				for _, df := range matchFragments {
+ 					newRule := append(slices.Clone(frag), df)
+ 
+-					if !contains(combined, newRule) {
+-						combined = append(combined, newRule)
++					// Skip duplicates (same subject listed more than once).
++					key := strings.Join(newRule, " ")
++
++					_, found := seen[key]
++					if found {
++						continue
+ 					}
++
++					seen[key] = struct{}{}
++					combined = append(combined, newRule)
+ 				}
+ 			}
+ 

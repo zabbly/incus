@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:39:42 -0500
+Subject: [PATCH] incusd: Require can_manage_backups on the source of instance
+ publish and copy
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 1ed34946ce4abfab427da4a3ac824ffdcbd1979a)
+---
+ cmd/incusd/images.go         | 4 ++--
+ cmd/incusd/instances_post.go | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/cmd/incusd/images.go b/cmd/incusd/images.go
+index 491282dcf3..eff7914668 100644
+--- a/cmd/incusd/images.go
++++ b/cmd/incusd/images.go
+@@ -1435,9 +1435,9 @@ func imagesPost(d *Daemon, r *http.Request) response.Response {
+ 	if !imageUpload && slices.Contains([]string{"container", "instance", "virtual-machine", "snapshot"}, req.Source.Type) {
+ 		name := req.Source.Name
+ 		if name != "" {
+-			// Check that the caller is allowed to view the source instance.
++			// Check that the caller is allowed to export the source instance.
+ 			instName, _, _ := api.GetParentAndSnapshotName(name)
+-			err = s.Authorizer.CheckPermission(r.Context(), r, auth.ObjectInstance(projectName, instName), auth.EntitlementCanView)
++			err = s.Authorizer.CheckPermission(r.Context(), r, auth.ObjectInstance(projectName, instName), auth.EntitlementCanManageBackups)
+ 			if err != nil {
+ 				cleanup(builddir, post)
+ 				return response.SmartError(err)
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index 9b761901a7..ead06fcbae 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -1553,7 +1553,7 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
+ 		return response.BadRequest(errors.New("Target only allowed when clustered"))
+ 	}
+ 
+-	// For a copy, check that the caller is allowed to view the source instance before any of its details are loaded.
++	// For a copy, check that the caller is allowed to export the source instance before any of its details are loaded.
+ 	if req.Source.Type == "copy" && req.Source.Source != "" {
+ 		sourceProject := req.Source.Project
+ 		if sourceProject == "" {
+@@ -1561,7 +1561,7 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
+ 		}
+ 
+ 		sourceName, _, _ := api.GetParentAndSnapshotName(req.Source.Source)
+-		err = s.Authorizer.CheckPermission(r.Context(), r, auth.ObjectInstance(sourceProject, sourceName), auth.EntitlementCanView)
++		err = s.Authorizer.CheckPermission(r.Context(), r, auth.ObjectInstance(sourceProject, sourceName), auth.EntitlementCanManageBackups)
+ 		if err != nil {
+ 			return response.SmartError(err)
+ 		}

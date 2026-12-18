@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:28:06 -0500
+Subject: [PATCH] incusd/instance: Only inherit operation locks held by the
+ same API operation
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 445942bcc2cf1cc4cd9d174d04116ef27475a64f)
+---
+ .../server/instance/drivers/driver_lxc.go     | 29 ++++++++++++-------
+ .../server/instance/drivers/driver_qemu.go    |  4 +--
+ .../instance/operationlock/operationlock.go   | 15 +++++++++-
+ 3 files changed, 34 insertions(+), 14 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 7584a9ff2d..3b7d2d5a5b 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -3093,6 +3093,11 @@ func (d *lxc) detachInterfaceRename(netns string, ifName string, hostName string
+ 
+ // Start starts the instance.
+ func (d *lxc) Start(stateful bool) error {
++	return d.start(stateful, nil)
++}
++
++// start starts the instance and can use an existing InstanceOperation lock.
++func (d *lxc) start(stateful bool, op *operationlock.InstanceOperation) error {
+ 	// Check that migration.stateful is set for stateful actions.
+ 	if stateful && !d.CanLiveMigrate() {
+ 		return errors.New("Stateful start requires that the instance migration.stateful be set to true")
+@@ -3109,15 +3114,17 @@ func (d *lxc) Start(stateful bool) error {
+ 		return err
+ 	}
+ 
+-	// Setup a new operation.
+-	op, err := operationlock.CreateWaitGet(d.Project().Name, d.Name(), d.op, operationlock.ActionStart, []operationlock.Action{operationlock.ActionRestart, operationlock.ActionRestore}, false, false)
+-	if err != nil {
+-		if errors.Is(err, operationlock.ErrNonReusuableSucceeded) {
+-			// An existing matching operation has now succeeded, return.
+-			return nil
+-		}
++	// Setup a new operation if needed.
++	if op == nil {
++		op, err = operationlock.CreateWaitGetOwn(d.Project().Name, d.Name(), d.op, operationlock.ActionStart, []operationlock.Action{operationlock.ActionRestart, operationlock.ActionRestore}, false, false)
++		if err != nil {
++			if errors.Is(err, operationlock.ErrNonReusuableSucceeded) {
++				// An existing matching operation has now succeeded, return.
++				return nil
++			}
+ 
+-		return fmt.Errorf("Failed to create instance start operation: %w", err)
++			return fmt.Errorf("Failed to create instance start operation: %w", err)
++		}
+ 	}
+ 
+ 	defer op.Done(nil)
+@@ -3911,10 +3918,10 @@ func (d *lxc) onStop(args map[string]string) error {
+ 			d.state.Events.SendLifecycle(d.project.Name, lifecycle.InstanceShutdown.Event(d, nil))
+ 		}
+ 
+-		// Reboot the container
++		// Reboot the container on our own lock, other requests must not join it.
+ 		if target == "reboot" || autoRestart {
+ 			// Start the container again
+-			err = d.Start(false)
++			err = d.start(false, op)
+ 			if err != nil {
+ 				op.Done(fmt.Errorf("Failed restarting instance: %w", err))
+ 				return
+@@ -5033,7 +5040,7 @@ func (d *lxc) CGroupSet(key string, value string) error {
+ // Update applies updated config.
+ func (d *lxc) Update(args db.InstanceArgs, userRequested bool) error {
+ 	// Setup a new operation
+-	op, err := operationlock.CreateWaitGet(d.Project().Name, d.Name(), d.op, operationlock.ActionUpdate, []operationlock.Action{operationlock.ActionRestart, operationlock.ActionRestore}, false, false)
++	op, err := operationlock.CreateWaitGetOwn(d.Project().Name, d.Name(), d.op, operationlock.ActionUpdate, []operationlock.Action{operationlock.ActionRestart, operationlock.ActionRestore}, false, false)
+ 	if err != nil {
+ 		return fmt.Errorf("Failed to create instance update operation: %w", err)
+ 	}
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index dcc130a8f2..d41c6852f9 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -1587,7 +1587,7 @@ func (d *qemu) start(stateful bool, op *operationlock.InstanceOperation) error {
+ 
+ 	// Setup a new operation if needed.
+ 	if op == nil {
+-		op, err = operationlock.CreateWaitGet(d.Project().Name, d.Name(), d.op, operationlock.ActionStart, []operationlock.Action{operationlock.ActionRestart, operationlock.ActionRestore}, false, false)
++		op, err = operationlock.CreateWaitGetOwn(d.Project().Name, d.Name(), d.op, operationlock.ActionStart, []operationlock.Action{operationlock.ActionRestart, operationlock.ActionRestore}, false, false)
+ 		if err != nil {
+ 			if errors.Is(err, operationlock.ErrNonReusuableSucceeded) {
+ 				// An existing matching operation has now succeeded, return.
+@@ -7508,7 +7508,7 @@ func (d *qemu) detachDisk(name string) error {
+ // Update the instance config.
+ func (d *qemu) Update(args db.InstanceArgs, userRequested bool) error {
+ 	// Setup a new operation.
+-	op, err := operationlock.CreateWaitGet(d.Project().Name, d.Name(), d.op, operationlock.ActionUpdate, []operationlock.Action{operationlock.ActionRestart, operationlock.ActionRestore}, false, false)
++	op, err := operationlock.CreateWaitGetOwn(d.Project().Name, d.Name(), d.op, operationlock.ActionUpdate, []operationlock.Action{operationlock.ActionRestart, operationlock.ActionRestore}, false, false)
+ 	if err != nil {
+ 		return fmt.Errorf("Failed to create instance update operation: %w", err)
+ 	}
+diff --git a/internal/server/instance/operationlock/operationlock.go b/internal/server/instance/operationlock/operationlock.go
+index 9349535e89..1ed700963c 100644
+--- a/internal/server/instance/operationlock/operationlock.go
++++ b/internal/server/instance/operationlock/operationlock.go
+@@ -120,6 +120,16 @@ func Create(projectName string, instanceName string, apiOp *operations.Operation
+ // Returns ErrWaitedForMatching if it waited for a matching operation to finish and it's finished successfully and
+ // so didn't return create a new operation.
+ func CreateWaitGet(projectName string, instanceName string, apiOp *operations.Operation, action Action, inheritableActions []Action, createReusuable bool, reuseExisting bool) (*InstanceOperation, error) {
++	return createWaitGet(projectName, instanceName, apiOp, action, inheritableActions, false, createReusuable, reuseExisting)
++}
++
++// CreateWaitGetOwn is CreateWaitGet but only inherits an operation created for the same API operation.
++func CreateWaitGetOwn(projectName string, instanceName string, apiOp *operations.Operation, action Action, inheritableActions []Action, createReusuable bool, reuseExisting bool) (*InstanceOperation, error) {
++	return createWaitGet(projectName, instanceName, apiOp, action, inheritableActions, true, createReusuable, reuseExisting)
++}
++
++// createWaitGet is the implementation of CreateWaitGet and CreateWaitGetOwn.
++func createWaitGet(projectName string, instanceName string, apiOp *operations.Operation, action Action, inheritableActions []Action, inheritOwnOnly bool, createReusuable bool, reuseExisting bool) (*InstanceOperation, error) {
+ 	op := Get(projectName, instanceName)
+ 
+ 	// No existing operation, call create.
+@@ -141,8 +151,11 @@ func CreateWaitGet(projectName string, instanceName string, apiOp *operations.Op
+ 		return nil, ErrNonReusuableSucceeded
+ 	}
+ 
++	// Without an API operation, the caller can't be told apart from another request.
++	ownOp := apiOp != nil && op.op == apiOp
++
+ 	// Operation action matches one the inheritable actions, return the operation.
+-	if op.ActionMatch(inheritableActions...) {
++	if op.ActionMatch(inheritableActions...) && (ownOp || !inheritOwnOnly) {
+ 		logger.Debug("Instance operation lock inherited", logger.Ctx{"project": op.projectName, "instance": op.instanceName, "action": op.action, "reusable": op.reusable, "inheritedByAction": action})
+ 
+ 		return op, nil

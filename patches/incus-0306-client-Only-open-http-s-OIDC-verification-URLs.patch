@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:36:39 -0500
+Subject: [PATCH] client: Only open http(s) OIDC verification URLs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 64a058cb9e050a43e1de781e5321c02b55ffbc3b)
+---
+ client/incus_oidc.go | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/client/incus_oidc.go b/client/incus_oidc.go
+index f5a1324d02..12cde24d2c 100644
+--- a/client/incus_oidc.go
++++ b/client/incus_oidc.go
+@@ -380,7 +380,15 @@ func (o *oidcClient) authenticate(issuer string, clientID string, audience strin
+ 		return err
+ 	}
+ 
+-	u, _ := url.Parse(resp.VerificationURIComplete)
++	// The URI comes from the remote side, only ever hand a web page to the browser.
++	u, err := url.Parse(resp.VerificationURIComplete)
++	if err != nil {
++		return fmt.Errorf("Invalid OIDC verification URI: %w", err)
++	}
++
++	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
++		return fmt.Errorf("Invalid OIDC verification URI %q", resp.VerificationURIComplete)
++	}
+ 
+ 	fmt.Printf("URL: %s\n", u.String())
+ 	fmt.Printf("Code: %s\n\n", resp.UserCode)

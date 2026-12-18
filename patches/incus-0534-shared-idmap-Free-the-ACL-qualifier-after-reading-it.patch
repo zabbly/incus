@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:49:44 -0500
+Subject: [PATCH] shared/idmap: Free the ACL qualifier after reading it
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 351facc083d28d5be10abb2dc9b5fca8b750f53f)
+---
+ shared/idmap/shift_linux.go | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/shared/idmap/shift_linux.go b/shared/idmap/shift_linux.go
+index 7398a00591..49a2b94d9b 100644
+--- a/shared/idmap/shift_linux.go
++++ b/shared/idmap/shift_linux.go
+@@ -534,12 +534,16 @@ func shiftACLType(path string, aclType int, shiftIDs func(uid int64, gid int64)
+ 			return fmt.Errorf("Failed to get current ACL value for %s", path)
+ 		}
+ 
++		// The qualifier is a copy allocated by libacl.
++		id := int64(*idp)
++		C.acl_free(unsafe.Pointer(idp))
++
+ 		// Shift the value
+ 		newID := int64(-1)
+ 		if tag == C.ACL_USER {
+-			newID, _ = shiftIDs(int64(*idp), -1)
++			newID, _ = shiftIDs(id, -1)
+ 		} else {
+-			_, newID = shiftIDs(-1, int64(*idp))
++			_, newID = shiftIDs(-1, id)
+ 		}
+ 
+ 		// Skip values that are out of range.

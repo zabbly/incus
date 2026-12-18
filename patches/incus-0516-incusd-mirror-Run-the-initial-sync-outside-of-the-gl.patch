@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:35:34 -0500
+Subject: [PATCH] incusd/mirror: Run the initial sync outside of the global
+ lock
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4a10fd87db99f8cdc40bcc1e4b89225a216295e6)
+---
+ internal/server/mirror/mirror.go | 32 ++++++++++++++++++++++++++------
+ 1 file changed, 26 insertions(+), 6 deletions(-)
+
+diff --git a/internal/server/mirror/mirror.go b/internal/server/mirror/mirror.go
+index 912846cf2e..668dbb571c 100644
+--- a/internal/server/mirror/mirror.go
++++ b/internal/server/mirror/mirror.go
+@@ -43,10 +43,10 @@ var (
+ // Start replicates the files of local matching filter into persistent, syncing them all first.
+ func Start(local string, persistent string, filter func(name string) bool) error {
+ 	mirrorsMu.Lock()
+-	defer mirrorsMu.Unlock()
+ 
+ 	_, ok := mirrors[local]
+ 	if ok {
++		mirrorsMu.Unlock()
+ 		return nil
+ 	}
+ 
+@@ -58,19 +58,34 @@ func Start(local string, persistent string, filter func(name string) bool) error
+ 		pending:    map[string]struct{}{},
+ 	}
+ 
+-	// The local directory was just seeded, so don't treat missing files as deletions.
+-	err := m.syncAll(false)
++	// Watch first so that a Stop during the initial sync finds a complete mirror.
++	err := m.watch()
+ 	if err != nil {
++		mirrorsMu.Unlock()
+ 		return err
+ 	}
+ 
+-	err = m.watch()
++	// Register with the sync lock held so that the initial sync comes first without holding up other mirrors.
++	m.syncMu.Lock()
++	mirrors[local] = m
++	mirrorsMu.Unlock()
++
++	// The local directory was just seeded, so don't treat missing files as deletions.
++	err = m.syncAllLocked(false)
++	m.syncMu.Unlock()
+ 	if err != nil {
++		mirrorsMu.Lock()
++		if mirrors[local] == m {
++			delete(mirrors, local)
++		}
++
++		mirrorsMu.Unlock()
++
++		m.unwatch()
++
+ 		return err
+ 	}
+ 
+-	mirrors[local] = m
+-
+ 	return nil
+ }
+ 
+@@ -272,6 +287,11 @@ func (m *Mirror) syncAll(prune bool) error {
+ 	m.syncMu.Lock()
+ 	defer m.syncMu.Unlock()
+ 
++	return m.syncAllLocked(prune)
++}
++
++// syncAllLocked is syncAll for callers holding syncMu.
++func (m *Mirror) syncAllLocked(prune bool) error {
+ 	m.mu.Lock()
+ 	m.pending = map[string]struct{}{}
+ 	m.mu.Unlock()

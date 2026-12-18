@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:31:31 -0500
+Subject: [PATCH] incusd/storage/drivers: Validate snapshot names in btrfs and
+ ZFS headers
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 58a682b17bc20ef78966ca5c59f2b56c34dd140a)
+---
+ .../server/storage/drivers/driver_btrfs_utils.go    | 10 +++++++++-
+ internal/server/storage/drivers/driver_zfs_utils.go | 13 +++++++++++++
+ .../server/storage/drivers/driver_zfs_volumes.go    | 10 ++++++++++
+ internal/server/storage/drivers/utils.go            |  9 +++++++++
+ 4 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/storage/drivers/driver_btrfs_utils.go b/internal/server/storage/drivers/driver_btrfs_utils.go
+index 81dc8a4bb1..8a3a9127a8 100644
+--- a/internal/server/storage/drivers/driver_btrfs_utils.go
++++ b/internal/server/storage/drivers/driver_btrfs_utils.go
+@@ -693,10 +693,18 @@ type BTRFSMetaDataHeader struct {
+ 	Subvolumes []BTRFSSubVolume `json:"subvolumes" yaml:"subvolumes"` // Sub volumes inside the volume (including the top level ones).
+ }
+ 
+-// validate ensures every subvolume path stays within the volume once joined to its mount path.
++// validate ensures every snapshot name is a single path segment and every subvolume path stays within the volume.
+ // It must be called on any header decoded from untrusted input (backup tarballs, migration wire).
+ func (h *BTRFSMetaDataHeader) validate() error {
+ 	for _, subVol := range h.Subvolumes {
++		// An empty snapshot name refers to the main volume.
++		if subVol.Snapshot != "" {
++			err := validateSnapshotName(subVol.Snapshot)
++			if err != nil {
++				return err
++			}
++		}
++
+ 		rel := strings.TrimPrefix(subVol.Path, string(filepath.Separator))
+ 		if rel != "" && !filepath.IsLocal(rel) {
+ 			return fmt.Errorf("Invalid subvolume path %q", subVol.Path)
+diff --git a/internal/server/storage/drivers/driver_zfs_utils.go b/internal/server/storage/drivers/driver_zfs_utils.go
+index 2bdcaefaa1..e44df9417b 100644
+--- a/internal/server/storage/drivers/driver_zfs_utils.go
++++ b/internal/server/storage/drivers/driver_zfs_utils.go
+@@ -490,6 +490,19 @@ type ZFSMetaDataHeader struct {
+ 	SnapshotDatasets []ZFSDataset `json:"snapshot_datasets" yaml:"snapshot_datasets"`
+ }
+ 
++// validate ensures every snapshot name can only refer to a snapshot of the volume.
++// It must be called on any header decoded from untrusted input (migration wire).
++func (h *ZFSMetaDataHeader) validate() error {
++	for _, dataset := range h.SnapshotDatasets {
++		err := validateSnapshotName(dataset.Name)
++		if err != nil {
++			return err
++		}
++	}
++
++	return nil
++}
++
+ func (d *zfs) datasetHeader(vol Volume, snapshots []string) (*ZFSMetaDataHeader, error) {
+ 	guids, err := d.getSnapshotGUIDs(d.dataset(vol, false))
+ 	if err != nil {
+diff --git a/internal/server/storage/drivers/driver_zfs_volumes.go b/internal/server/storage/drivers/driver_zfs_volumes.go
+index 3be87caeb5..f3cf727808 100644
+--- a/internal/server/storage/drivers/driver_zfs_volumes.go
++++ b/internal/server/storage/drivers/driver_zfs_volumes.go
+@@ -1039,6 +1039,11 @@ func (d *zfs) CreateVolumeFromMigration(vol Volume, conn io.ReadWriteCloser, vol
+ 		if err != nil {
+ 			return fmt.Errorf("Failed decoding ZFS migration header: %w", err)
+ 		}
++
++		err = migrationHeader.validate()
++		if err != nil {
++			return err
++		}
+ 	}
+ 
+ 	// If we're refreshing, send back all snapshots of the target.
+@@ -2976,6 +2981,11 @@ func (d *zfs) MigrateVolume(vol Volume, conn io.ReadWriteCloser, volSrcArgs *loc
+ 			return fmt.Errorf("Failed decoding ZFS migration header: %w", err)
+ 		}
+ 
++		err = migrationHeader.validate()
++		if err != nil {
++			return err
++		}
++
+ 		// If the target has no snapshots we cannot use incremental streams and will do a normal copy operation instead.
+ 		if len(migrationHeader.SnapshotDatasets) == 0 {
+ 			incrementalStream = false
+diff --git a/internal/server/storage/drivers/utils.go b/internal/server/storage/drivers/utils.go
+index 7c151bbc17..d397c35336 100644
+--- a/internal/server/storage/drivers/utils.go
++++ b/internal/server/storage/drivers/utils.go
+@@ -298,6 +298,15 @@ func GetSnapshotVolumeName(parentName, snapshotName string) string {
+ 	return fmt.Sprintf("%s%s%s", parentName, internalInstance.SnapshotDelimiter, snapshotName)
+ }
+ 
++// validateSnapshotName ensures a snapshot name from untrusted input (backup or migration header) is a single path segment.
++func validateSnapshotName(snapshotName string) error {
++	if snapshotName == "" || snapshotName == "." || snapshotName == ".." || strings.Contains(snapshotName, internalInstance.SnapshotDelimiter) {
++		return fmt.Errorf("Invalid snapshot name %q", snapshotName)
++	}
++
++	return nil
++}
++
+ // CreateParentSnapshotDirIfMissing creates the parent directory for volume snapshots.
+ func CreateParentSnapshotDirIfMissing(poolName string, volType VolumeType, volName string) error {
+ 	snapshotsPath := GetVolumeSnapshotDir(poolName, volType, volName)

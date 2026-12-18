@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:48:05 -0500
+Subject: [PATCH] incusd/network: Only touch the state directory for default
+ project networks
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 0c34b176e9b248ab9455edc67fe88ee96231d44f)
+---
+ internal/server/network/driver_common.go | 25 +++++++++++++-----------
+ 1 file changed, 14 insertions(+), 11 deletions(-)
+
+diff --git a/internal/server/network/driver_common.go b/internal/server/network/driver_common.go
+index 20601150be..1d328012e3 100644
+--- a/internal/server/network/driver_common.go
++++ b/internal/server/network/driver_common.go
+@@ -482,16 +482,19 @@ func (n *common) configChanged(newNetwork api.NetworkPut) (bool, []string, api.N
+ 
+ // rename the network directory, update database record and update internal variables.
+ func (n *common) rename(newName string) error {
+-	// Clear new directory if exists.
+-	if util.PathExists(internalUtil.VarPath("networks", newName)) {
+-		_ = os.RemoveAll(internalUtil.VarPath("networks", newName))
+-	}
++	// The directory isn't project specific, only default project networks own one.
++	if n.project == api.ProjectDefaultName {
++		// Clear new directory if exists.
++		if util.PathExists(internalUtil.VarPath("networks", newName)) {
++			_ = os.RemoveAll(internalUtil.VarPath("networks", newName))
++		}
+ 
+-	// Rename directory to new name.
+-	if util.PathExists(internalUtil.VarPath("networks", n.name)) {
+-		err := os.Rename(internalUtil.VarPath("networks", n.name), internalUtil.VarPath("networks", newName))
+-		if err != nil {
+-			return err
++		// Rename directory to new name.
++		if util.PathExists(internalUtil.VarPath("networks", n.name)) {
++			err := os.Rename(internalUtil.VarPath("networks", n.name), internalUtil.VarPath("networks", newName))
++			if err != nil {
++				return err
++			}
+ 		}
+ 	}
+ 
+@@ -529,8 +532,8 @@ func (n *common) delete(clientType request.ClientType) error {
+ 		return err
+ 	}
+ 
+-	// Cleanup storage.
+-	if util.PathExists(internalUtil.VarPath("networks", n.name)) {
++	// Cleanup storage (only default project networks own a directory).
++	if n.project == api.ProjectDefaultName && util.PathExists(internalUtil.VarPath("networks", n.name)) {
+ 		_ = os.RemoveAll(internalUtil.VarPath("networks", n.name))
+ 	}
+ 

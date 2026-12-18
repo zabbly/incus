@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:44:09 -0500
+Subject: [PATCH] incusd/instance/drivers: Skip the startup snapshot when the
+ project blocks snapshots
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b78e8c066e455a43aef3ecf4b62c867481955817)
+---
+ internal/server/instance/drivers/driver_common.go | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/internal/server/instance/drivers/driver_common.go b/internal/server/instance/drivers/driver_common.go
+index b48f6ba7fb..672e4ace81 100644
+--- a/internal/server/instance/drivers/driver_common.go
++++ b/internal/server/instance/drivers/driver_common.go
+@@ -994,6 +994,12 @@ func (d *common) getStartupSnapNameAndExpiry(inst instance.Instance) (string, *t
+ 		return "", nil, nil
+ 	}
+ 
++	// Skip if the project doesn't allow snapshots (same as the scheduled snapshot task).
++	err := project.AllowSnapshotCreation(&d.project)
++	if err != nil {
++		return "", nil, nil
++	}
++
+ 	expiry, err := internalInstance.GetExpiry(time.Now(), d.expandedConfig["snapshots.expiry"])
+ 	if err != nil {
+ 		return "", nil, err

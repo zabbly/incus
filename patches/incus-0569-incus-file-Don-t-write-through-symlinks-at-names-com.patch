@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Wed, 11 Nov 2026 09:23:37 -0500
+Subject: [PATCH] incus/file: Don't write through symlinks at names coming from
+ the instance
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+File pulls into a directory name their files after what the instance
+sent, so a symlink sitting at that name must not redirect the write
+out of the target directory.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+---
+ cmd/incus/file.go | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/cmd/incus/file.go b/cmd/incus/file.go
+index 15248240c2..3a0bf53edc 100644
+--- a/cmd/incus/file.go
++++ b/cmd/incus/file.go
+@@ -557,7 +557,13 @@ func (c *cmdFilePull) pull(parsedFiles []*u.Parsed, target string) error {
+ 				}
+ 			} else {
+ 				// New files get the source permissions (masked by the umask), existing ones keep theirs.
+-				f, err = os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, srcInfo.Mode().Perm())
++				if targetIsDir {
++					// The file name comes from the instance, don't let it lead out of the target directory.
++					f, err = createLocalFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, srcInfo.Mode().Perm())
++				} else {
++					f, err = os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, srcInfo.Mode().Perm())
++				}
++
+ 				if err != nil {
+ 					return err
+ 				}

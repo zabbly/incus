@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Wed, 2 Dec 2026 09:59:24 -0500
+Subject: [PATCH] incusd/device: Refuse instance paths going through /proc
+ process directories
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 74351fd612216b913d09e16859da0887771c2951)
+---
+ internal/server/device/device_utils_generic.go | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/device/device_utils_generic.go b/internal/server/device/device_utils_generic.go
+index d414647989..fa68b47b96 100644
+--- a/internal/server/device/device_utils_generic.go
++++ b/internal/server/device/device_utils_generic.go
+@@ -15,7 +15,7 @@ import (
+ )
+ 
+ // validateInstancePath rejects a path that could escape the instance when used as a mount target,
+-// as liblxc resolves ".." components against the host before pivot_root.
++// as liblxc resolves ".." components and /proc process links against the host before pivot_root.
+ func validateInstancePath(value string) error {
+ 	for _, part := range strings.Split(value, "/") {
+ 		if part == ".." {
+@@ -23,6 +23,16 @@ func validateInstancePath(value string) error {
+ 		}
+ 	}
+ 
++	parts := strings.Split(strings.TrimPrefix(filepath.Clean("/"+value), "/"), "/")
++	if len(parts) < 2 || parts[0] != "proc" {
++		return nil
++	}
++
++	_, err := strconv.ParseUint(parts[1], 10, 32)
++	if err == nil || parts[1] == "self" || parts[1] == "thread-self" {
++		return errors.New("Path may not go through a /proc process directory")
++	}
++
+ 	return nil
+ }
+ 

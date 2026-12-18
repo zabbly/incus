@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:38:55 -0500
+Subject: [PATCH] incusd/images: Require a full fingerprint from URL image
+ sources
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b35374352e652b5c02229336c63f42e43867470b)
+---
+ cmd/incusd/images.go | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/cmd/incusd/images.go b/cmd/incusd/images.go
+index 74228a17a6..491282dcf3 100644
+--- a/cmd/incusd/images.go
++++ b/cmd/incusd/images.go
+@@ -743,6 +743,12 @@ func imgPostURLInfo(ctx context.Context, s *state.State, r *http.Request, req ap
+ 		return nil, errors.New("Missing Incus-Image-Hash header")
+ 	}
+ 
++	// Local images are looked up by prefix, so only accept a full fingerprint.
++	err = validate.IsSHA256(hash)
++	if err != nil {
++		return nil, errors.New("Invalid Incus-Image-Hash header")
++	}
++
+ 	imageURL := raw.Header.Get("Incus-Image-URL")
+ 	if imageURL == "" {
+ 		return nil, errors.New("Missing Incus-Image-URL header")

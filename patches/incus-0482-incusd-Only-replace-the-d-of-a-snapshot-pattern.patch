@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:29:01 -0500
+Subject: [PATCH] incusd: Only replace the %d of a snapshot pattern
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 65b009809bc3218efbe7d1b9470513ac6753f1e0)
+---
+ cmd/incusd/storage_volumes_snapshot.go   | 2 +-
+ internal/server/db/instances.go          | 5 ++++-
+ internal/server/db/storage_pools_test.go | 7 +++++++
+ internal/server/db/storage_volumes.go    | 5 ++++-
+ 4 files changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/cmd/incusd/storage_volumes_snapshot.go b/cmd/incusd/storage_volumes_snapshot.go
+index 3e6e51d777..81f3a5bc91 100644
+--- a/cmd/incusd/storage_volumes_snapshot.go
++++ b/cmd/incusd/storage_volumes_snapshot.go
+@@ -245,7 +245,7 @@ func storagePoolVolumeSnapshotsTypePost(d *Daemon, r *http.Request) response.Res
+ 			return nil
+ 		})
+ 
+-		req.Name = fmt.Sprintf(renderedPattern, i)
++		req.Name = strings.Replace(renderedPattern, "%d", strconv.Itoa(i), 1)
+ 	} else if req.Name == "" && renderedPattern != pattern {
+ 		req.Name = renderedPattern
+ 	} else if req.Name != "" {
+diff --git a/internal/server/db/instances.go b/internal/server/db/instances.go
+index 2be78fa539..4b7a1acd81 100644
+--- a/internal/server/db/instances.go
++++ b/internal/server/db/instances.go
+@@ -1022,8 +1022,11 @@ ORDER BY instances_snapshots.creation_date, instances_snapshots.id
+ 
+ 		fields := strings.SplitN(pattern, "%d", 2)
+ 
++		// Only the "%d" is a placeholder, the rest of the pattern is literal.
++		format := strings.ReplaceAll(fields[0], "%", "%%") + "%d" + strings.ReplaceAll(fields[1], "%", "%%")
++
+ 		var num int
+-		count, err := fmt.Sscanf(snapOnlyName, fmt.Sprintf("%s%%d%s", fields[0], fields[1]), &num)
++		count, err := fmt.Sscanf(snapOnlyName, format, &num)
+ 		if err != nil || count != 1 {
+ 			continue
+ 		}
+diff --git a/internal/server/db/storage_pools_test.go b/internal/server/db/storage_pools_test.go
+index bab44e612f..2aee391c99 100644
+--- a/internal/server/db/storage_pools_test.go
++++ b/internal/server/db/storage_pools_test.go
+@@ -282,6 +282,13 @@ func TestCreateStoragePoolVolume_Snapshot(t *testing.T) {
+ 		n = tx.GetNextStorageVolumeSnapshotIndex(ctx, "default", "p2", "v1", 1, "snap%d")
+ 		assert.Equal(t, n, 0)
+ 
++		// A "%" outside of the "%d" is literal.
++		_, err = tx.CreateStorageVolumeSnapshot(ctx, "default", "v1/100%-0", "", 1, poolID, config, time.Now(), time.Time{})
++		require.NoError(t, err)
++
++		n = tx.GetNextStorageVolumeSnapshotIndex(ctx, "default", "p1", "v1", 1, "100%-%d")
++		assert.Equal(t, n, 1)
++
+ 		return nil
+ 	})
+ }
+diff --git a/internal/server/db/storage_volumes.go b/internal/server/db/storage_volumes.go
+index 7cda9ab262..fd90fbcbff 100644
+--- a/internal/server/db/storage_volumes.go
++++ b/internal/server/db/storage_volumes.go
+@@ -739,8 +739,11 @@ SELECT storage_volumes_snapshots.name FROM storage_volumes_snapshots
+ 
+ 		fields := strings.SplitN(pattern, "%d", 2)
+ 
++		// Only the "%d" is a placeholder, the rest of the pattern is literal.
++		format := strings.ReplaceAll(fields[0], "%", "%%") + "%d" + strings.ReplaceAll(fields[1], "%", "%%")
++
+ 		var num int
+-		count, err := fmt.Sscanf(substr, fmt.Sprintf("%s%%d%s", fields[0], fields[1]), &num)
++		count, err := fmt.Sscanf(substr, format, &num)
+ 		if err != nil || count != 1 {
+ 			continue
+ 		}

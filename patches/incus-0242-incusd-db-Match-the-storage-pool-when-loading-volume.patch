@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:26:34 -0500
+Subject: [PATCH] incusd/db: Match the storage pool when loading volume and
+ bucket backups
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit f875282ce80f9c555aa0bb90dc7d49bc8227e6d9)
+---
+ internal/server/db/backups.go | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/internal/server/db/backups.go b/internal/server/db/backups.go
+index 54c0c65e86..60b337029e 100644
+--- a/internal/server/db/backups.go
++++ b/internal/server/db/backups.go
+@@ -495,10 +495,11 @@ SELECT
+ 	backups.optimized_storage
+ FROM storage_volumes_backups AS backups
+ JOIN storage_volumes ON storage_volumes.id=backups.storage_volume_id
++JOIN storage_pools ON storage_pools.id=storage_volumes.storage_pool_id
+ JOIN projects ON projects.id=storage_volumes.project_id
+-WHERE projects.name=? AND backups.name=?
++WHERE projects.name=? AND storage_pools.name=? AND backups.name=?
+ `
+-	arg1 := []any{projectName, backupName}
++	arg1 := []any{projectName, poolName, backupName}
+ 	outfmt := []any{&args.ID, &args.VolumeID, &args.Name, &args.CreationDate, &args.ExpiryDate, &args.VolumeOnly, &args.OptimizedStorage}
+ 
+ 	err := dbQueryRowScan(ctx, c, q, arg1, outfmt)
+@@ -701,10 +702,11 @@ SELECT
+ 	backups.expiry_date
+ FROM storage_buckets_backups AS backups
+ JOIN storage_buckets ON storage_buckets.id=backups.storage_bucket_id
++JOIN storage_pools ON storage_pools.id=storage_buckets.storage_pool_id
+ JOIN projects ON projects.id=storage_buckets.project_id
+-WHERE projects.name=? AND backups.name=?
++WHERE projects.name=? AND storage_pools.name=? AND backups.name=?
+ `
+-	arg1 := []any{projectName, backupName}
++	arg1 := []any{projectName, poolName, backupName}
+ 	outfmt := []any{&args.ID, &args.BucketID, &args.Name, &args.CreationDate, &args.ExpiryDate}
+ 
+ 	err := dbQueryRowScan(ctx, c, q, arg1, outfmt)

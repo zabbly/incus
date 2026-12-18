@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:27:09 -0500
+Subject: [PATCH] incusd: Refuse YAML aliases in image metadata and backup
+ configuration
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4e541691752f6f5c0be9a0f631605edc20061f72)
+---
+ cmd/incusd/images.go                            | 2 +-
+ cmd/incusd/instance_metadata.go                 | 4 ++--
+ go.mod                                          | 2 +-
+ go.sum                                          | 4 ++--
+ internal/server/backup/backup_config_utils.go   | 3 ++-
+ internal/server/backup/backup_info.go           | 4 ++--
+ internal/server/instance/drivers/driver_lxc.go  | 2 +-
+ internal/server/instance/drivers/driver_qemu.go | 2 +-
+ internal/server/util/yaml.go                    | 9 +++++++++
+ 9 files changed, 21 insertions(+), 11 deletions(-)
+ create mode 100644 internal/server/util/yaml.go
+
+diff --git a/cmd/incusd/images.go b/cmd/incusd/images.go
+index f316451b6d..ebd3ab7384 100644
+--- a/cmd/incusd/images.go
++++ b/cmd/incusd/images.go
+@@ -1712,7 +1712,7 @@ func getImageMetadata(fname string) (*api.ImageMetadata, string, error) {
+ 		}
+ 
+ 		if hdr.Name == "metadata.yaml" || hdr.Name == "./metadata.yaml" {
+-			loader, err := yaml.NewLoader(localUtil.MaxBytesReader(tr, 1024*1024))
++			loader, err := yaml.NewLoader(localUtil.MaxBytesReader(tr, 1024*1024), localUtil.YAMLNoAliases)
+ 			if err != nil {
+ 				return nil, "unknown", err
+ 			}
+diff --git a/cmd/incusd/instance_metadata.go b/cmd/incusd/instance_metadata.go
+index bba6674f61..2a5455aa38 100644
+--- a/cmd/incusd/instance_metadata.go
++++ b/cmd/incusd/instance_metadata.go
+@@ -147,7 +147,7 @@ func instanceMetadataGet(d *Daemon, r *http.Request) response.Response {
+ 
+ 	// Parse into the API struct
+ 	metadata := api.ImageMetadata{}
+-	err = yaml.Load(data, &metadata)
++	err = yaml.Load(data, &metadata, localUtil.YAMLNoAliases)
+ 	if err != nil {
+ 		return response.SmartError(err)
+ 	}
+@@ -266,7 +266,7 @@ func instanceMetadataPatch(d *Daemon, r *http.Request) response.Response {
+ 		}
+ 
+ 		// Parse into the API struct
+-		err = yaml.Load(data, &metadata)
++		err = yaml.Load(data, &metadata, localUtil.YAMLNoAliases)
+ 		if err != nil {
+ 			return response.SmartError(err)
+ 		}
+diff --git a/go.mod b/go.mod
+index 51afecb668..f2774a7c35 100644
+--- a/go.mod
++++ b/go.mod
+@@ -67,7 +67,7 @@ require (
+ 	github.com/vishvananda/netlink v1.3.1
+ 	github.com/zitadel/oidc/v3 v3.51.16
+ 	go.starlark.net v0.0.0-20261012215802-edf86ebe07b2
+-	go.yaml.in/yaml/v4 v4.0.0-rc.6
++	go.yaml.in/yaml/v4 v4.0.0
+ 	golang.org/x/crypto v0.58.0
+ 	golang.org/x/exp v0.0.0-20261014143641-f0251eb4aa3e
+ 	golang.org/x/net v0.61.0
+diff --git a/go.sum b/go.sum
+index f02c959eb3..ec6eb7d67e 100644
+--- a/go.sum
++++ b/go.sum
+@@ -431,8 +431,8 @@ go.yaml.in/yaml/v2 v2.4.4/go.mod h1:gMZqIpDtDqOfM0uNfy0SkpRhvUryYH0Z6wdMYcacYXQ=
+ go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
+ go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
+ go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+-go.yaml.in/yaml/v4 v4.0.0-rc.6 h1:1h7H1ohdUh93/FyE4YaDa1Zh64K6VVbjF4K6WUxMtH4=
+-go.yaml.in/yaml/v4 v4.0.0-rc.6/go.mod h1:aZqd9kCMsGL7AuUv/m/PvWLdg5sjJsZ4oHDEnfPPfY0=
++go.yaml.in/yaml/v4 v4.0.0 h1:/LG1pNO84Z4l603j/xMn69CcS5OYhMQ/f7l2LoQUGuw=
++go.yaml.in/yaml/v4 v4.0.0/go.mod h1:aZqd9kCMsGL7AuUv/m/PvWLdg5sjJsZ4oHDEnfPPfY0=
+ golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACkg1iLfiJU5Ep61QUkGW8qpdssI0+w=
+ golang.org/x/crypto v0.0.0-20190426145343-a29dc8fdc734/go.mod h1:yigFU9vqHzYiE8UmvKecakEJjdnWj3jj499lnFckfCI=
+ golang.org/x/crypto v0.0.0-20191011191535-87dc89f01550/go.mod h1:yigFU9vqHzYiE8UmvKecakEJjdnWj3jj499lnFckfCI=
+diff --git a/internal/server/backup/backup_config_utils.go b/internal/server/backup/backup_config_utils.go
+index bea66334c6..4a4fb4aaa4 100644
+--- a/internal/server/backup/backup_config_utils.go
++++ b/internal/server/backup/backup_config_utils.go
+@@ -17,6 +17,7 @@ import (
+ 	deviceConfig "github.com/lxc/incus/v7/internal/server/device/config"
+ 	"github.com/lxc/incus/v7/internal/server/instance/instancetype"
+ 	"github.com/lxc/incus/v7/internal/server/state"
++	localUtil "github.com/lxc/incus/v7/internal/server/util"
+ 	"github.com/lxc/incus/v7/shared/api"
+ 	"github.com/lxc/incus/v7/shared/logger"
+ 	"github.com/lxc/incus/v7/shared/osarch"
+@@ -94,7 +95,7 @@ func ParseConfigYamlFile(path string) (*config.Config, error) {
+ 	}
+ 
+ 	backupConf := config.Config{}
+-	err = yaml.Load(data, &backupConf)
++	err = yaml.Load(data, &backupConf, localUtil.YAMLNoAliases)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/internal/server/backup/backup_info.go b/internal/server/backup/backup_info.go
+index 744dba7fdb..5ffabeed7e 100644
+--- a/internal/server/backup/backup_info.go
++++ b/internal/server/backup/backup_info.go
+@@ -89,7 +89,7 @@ func GetInfo(r io.ReadSeeker, sysOS *sys.OS, outputPath string, maxSize int64) (
+ 		}
+ 
+ 		if hdr.Name == backupIndexPath {
+-			loader, err := yaml.NewLoader(localUtil.MaxBytesReader(tr, 1024*1024))
++			loader, err := yaml.NewLoader(localUtil.MaxBytesReader(tr, 1024*1024), localUtil.YAMLNoAliases)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+@@ -122,7 +122,7 @@ func GetInfo(r io.ReadSeeker, sysOS *sys.OS, outputPath string, maxSize int64) (
+ 
+ 		// Load old backup data.
+ 		if result.Config == nil && hdr.Name == "backup/container/backup.yaml" {
+-			loader, err := yaml.NewLoader(localUtil.MaxBytesReader(tr, 1024*1024))
++			loader, err := yaml.NewLoader(localUtil.MaxBytesReader(tr, 1024*1024), localUtil.YAMLNoAliases)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index b3ff0e2f86..baa9567036 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -6150,7 +6150,7 @@ func (d *lxc) Export(metaWriter io.Writer, rootfsWriter io.Writer, properties ma
+ 			return nil, err
+ 		}
+ 
+-		err = yaml.Load(content, &meta)
++		err = yaml.Load(content, &meta, localUtil.YAMLNoAliases)
+ 		if err != nil {
+ 			_ = metaTarWriter.Close()
+ 			if rootfsTarWriter != nil {
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 599a8597ac..069705bfea 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -8839,7 +8839,7 @@ func (d *qemu) Export(metaWriter io.Writer, rootfsWriter io.Writer, properties m
+ 			return nil, err
+ 		}
+ 
+-		err = yaml.Load(content, &meta)
++		err = yaml.Load(content, &meta, localUtil.YAMLNoAliases)
+ 		if err != nil {
+ 			_ = metaTarWriter.Close()
+ 			d.logger.Error("Failed exporting instance", ctxMap)
+diff --git a/internal/server/util/yaml.go b/internal/server/util/yaml.go
+new file mode 100644
+index 0000000000..1b567a0957
+--- /dev/null
++++ b/internal/server/util/yaml.go
+@@ -0,0 +1,9 @@
++package util
++
++import (
++	"go.yaml.in/yaml/v4"
++	"go.yaml.in/yaml/v4/plugin/loaderlimits"
++)
++
++// YAMLNoAliases is a YAML loader option which refuses aliases, as those get expanded in full when the data is encoded again.
++var YAMLNoAliases = yaml.WithPlugin(loaderlimits.New(loaderlimits.AliasValue(0)))

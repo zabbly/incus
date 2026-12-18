@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:21:26 -0500
+Subject: [PATCH] incus-user: Don't hold the setup lock for users already set
+ up
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit cd27b1f878e70b92a786b6781b2a5b635ce322c0)
+---
+ cmd/incus-user/main_daemon.go |  8 +++++++-
+ cmd/incus-user/proxy.go       | 12 ++++--------
+ cmd/incus-user/server.go      | 35 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 46 insertions(+), 9 deletions(-)
+
+diff --git a/cmd/incus-user/main_daemon.go b/cmd/incus-user/main_daemon.go
+index 1c0815520a..d3987377b8 100644
+--- a/cmd/incus-user/main_daemon.go
++++ b/cmd/incus-user/main_daemon.go
+@@ -11,6 +11,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/spf13/cobra"
++	"golang.org/x/sync/singleflight"
+ 
+ 	incus "github.com/lxc/incus/v7/client"
+ 	"github.com/lxc/incus/v7/internal/linux"
+@@ -26,9 +27,14 @@ var (
+ 	connections       uint64
+ 	connectionsPerUID = map[uint32]uint64{}
+ 	transactions      uint64
++	setupMu           sync.Mutex
++	setupGroup        singleflight.Group
+ )
+ 
+-var projectNames []string
++var (
++	projectNames   []string
++	projectNamesMu sync.RWMutex
++)
+ 
+ type cmdDaemon struct {
+ 	flagGroup string
+diff --git a/cmd/incus-user/proxy.go b/cmd/incus-user/proxy.go
+index 9e61934321..19392e4b51 100644
+--- a/cmd/incus-user/proxy.go
++++ b/cmd/incus-user/proxy.go
+@@ -5,7 +5,6 @@ import (
+ 	"fmt"
+ 	"net"
+ 	"os"
+-	"slices"
+ 
+ 	log "github.com/sirupsen/logrus"
+ 
+@@ -103,13 +102,10 @@ func proxyConnection(conn *net.UnixConn, serverUnixPath string) {
+ 	}()
+ 
+ 	// Check if the user was setup.
+-	if !util.PathExists(internalUtil.VarPath("users", fmt.Sprintf("%d", creds.Uid))) || !slices.Contains(projectNames, fmt.Sprintf("user-%d", creds.Uid)) {
+-		log.Infof("Setting up for uid %d", creds.Uid)
+-		err := serverSetupUser(creds.Uid)
+-		if err != nil {
+-			log.Errorf("Failed to setup new user: %v", err)
+-			return
+-		}
++	err = serverEnsureUser(creds.Uid)
++	if err != nil {
++		log.Errorf("Failed to setup new user: %v", err)
++		return
+ 	}
+ 
+ 	// Connect to the daemon.
+diff --git a/cmd/incus-user/server.go b/cmd/incus-user/server.go
+index a5343dc1ea..0ca7f723f2 100644
+--- a/cmd/incus-user/server.go
++++ b/cmd/incus-user/server.go
+@@ -16,6 +16,7 @@ import (
+ 	internalUtil "github.com/lxc/incus/v7/internal/util"
+ 	"github.com/lxc/incus/v7/shared/api"
+ 	"github.com/lxc/incus/v7/shared/idmap"
++	"github.com/lxc/incus/v7/shared/logger"
+ 	"github.com/lxc/incus/v7/shared/revert"
+ 	"github.com/lxc/incus/v7/shared/subprocess"
+ 	localtls "github.com/lxc/incus/v7/shared/tls"
+@@ -153,6 +154,37 @@ func serverInitialConfiguration(client incus.InstanceServer) error {
+ 	return nil
+ }
+ 
++// serverUserIsSetup returns whether the user has both its directory and its project.
++func serverUserIsSetup(uid uint32) bool {
++	if !util.PathExists(internalUtil.VarPath("users", fmt.Sprintf("%d", uid))) {
++		return false
++	}
++
++	projectNamesMu.RLock()
++	defer projectNamesMu.RUnlock()
++
++	return slices.Contains(projectNames, fmt.Sprintf("user-%d", uid))
++}
++
++// serverEnsureUser sets up the user if needed, sharing one check and setup between concurrent connections of a user.
++func serverEnsureUser(uid uint32) error {
++	_, err, _ := setupGroup.Do(fmt.Sprintf("%d", uid), func() (any, error) {
++		if serverUserIsSetup(uid) {
++			return nil, nil
++		}
++
++		// Only run one setup at a time.
++		setupMu.Lock()
++		defer setupMu.Unlock()
++
++		logger.Infof("Setting up for uid %d", uid)
++
++		return nil, serverSetupUser(uid)
++	})
++
++	return err
++}
++
+ func serverSetupUser(uid uint32) error {
+ 	projectName := fmt.Sprintf("user-%d", uid)
+ 	networkName := fmt.Sprintf("incusbr-%d", uid)
+@@ -339,10 +371,13 @@ func serverSetupUser(uid uint32) error {
+ 	reverter.Add(func() { _ = client.DeleteCertificate(localtls.CertFingerprint(x509Cert)) })
+ 
+ 	// Add the new project to our list.
++	projectNamesMu.Lock()
+ 	if !slices.Contains(projectNames, projectName) {
+ 		projectNames = append(projectNames, projectName)
+ 	}
+ 
++	projectNamesMu.Unlock()
++
+ 	reverter.Success()
+ 	return nil
+ }

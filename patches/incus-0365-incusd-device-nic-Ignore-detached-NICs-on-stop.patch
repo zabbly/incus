@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:44:34 -0500
+Subject: [PATCH] incusd/device/nic: Ignore detached NICs on stop
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b66ad8787fe40b9dc74dbdd156cc74e670836e56)
+---
+ internal/server/device/nic_bridged.go  | 9 +++++++--
+ internal/server/device/nic_ipvlan.go   | 5 +++++
+ internal/server/device/nic_macvlan.go  | 5 +++++
+ internal/server/device/nic_ovn.go      | 9 +++++++--
+ internal/server/device/nic_p2p.go      | 5 +++++
+ internal/server/device/nic_physical.go | 8 +++++++-
+ internal/server/device/nic_routed.go   | 5 +++++
+ internal/server/device/nic_sriov.go    | 5 +++++
+ 8 files changed, 46 insertions(+), 5 deletions(-)
+
+diff --git a/internal/server/device/nic_bridged.go b/internal/server/device/nic_bridged.go
+index 713dc374b1..02c2c97f54 100644
+--- a/internal/server/device/nic_bridged.go
++++ b/internal/server/device/nic_bridged.go
+@@ -1236,6 +1236,11 @@ func (d *nicBridged) Update(oldDevices deviceConfig.Devices, isRunning bool) err
+ 
+ // Stop is run when the device is removed from the instance.
+ func (d *nicBridged) Stop() (*deviceConfig.RunConfig, error) {
++	// Ignore detached NICs.
++	if !util.IsTrueOrEmpty(d.config["attached"]) {
++		return &deviceConfig.RunConfig{}, nil
++	}
++
+ 	// Remove BGP announcements.
+ 	err := bgpRemovePrefix(&d.deviceCommon, d.config)
+ 	if err != nil {
+@@ -2386,8 +2391,8 @@ func (d *nicBridged) Register() error {
+ 		}
+ 	}
+ 
+-	// Skip the rest when not using a managed network.
+-	if d.config["network"] == "" {
++	// Skip the rest when detached or not using a managed network.
++	if d.config["network"] == "" || !util.IsTrueOrEmpty(d.config["attached"]) {
+ 		return nil
+ 	}
+ 
+diff --git a/internal/server/device/nic_ipvlan.go b/internal/server/device/nic_ipvlan.go
+index 8a7e1b05de..b73051f2aa 100644
+--- a/internal/server/device/nic_ipvlan.go
++++ b/internal/server/device/nic_ipvlan.go
+@@ -506,6 +506,11 @@ func (d *nicIPVLAN) setupParentSysctls(parentName string) error {
+ 
+ // Stop is run when the device is removed from the instance.
+ func (d *nicIPVLAN) Stop() (*deviceConfig.RunConfig, error) {
++	// Ignore detached NICs.
++	if !util.IsTrueOrEmpty(d.config["attached"]) {
++		return &deviceConfig.RunConfig{}, nil
++	}
++
+ 	v := d.volatileGet()
+ 	runConf := deviceConfig.RunConfig{
+ 		PostHooks: []func() error{d.postStop},
+diff --git a/internal/server/device/nic_macvlan.go b/internal/server/device/nic_macvlan.go
+index 9bb6a44727..8c27a43ae5 100644
+--- a/internal/server/device/nic_macvlan.go
++++ b/internal/server/device/nic_macvlan.go
+@@ -388,6 +388,11 @@ func (d *nicMACVLAN) Start() (*deviceConfig.RunConfig, error) {
+ 
+ // Stop is run when the device is removed from the instance.
+ func (d *nicMACVLAN) Stop() (*deviceConfig.RunConfig, error) {
++	// Ignore detached NICs.
++	if !util.IsTrueOrEmpty(d.config["attached"]) {
++		return &deviceConfig.RunConfig{}, nil
++	}
++
+ 	v := d.volatileGet()
+ 	runConf := deviceConfig.RunConfig{
+ 		PostHooks: []func() error{d.postStop},
+diff --git a/internal/server/device/nic_ovn.go b/internal/server/device/nic_ovn.go
+index 53a9db199e..ade65151ea 100644
+--- a/internal/server/device/nic_ovn.go
++++ b/internal/server/device/nic_ovn.go
+@@ -1325,6 +1325,11 @@ func (d *nicOVN) findRepresentorPort(volatile map[string]string) (string, error)
+ 
+ // Stop is run when the device is removed from the instance.
+ func (d *nicOVN) Stop() (*deviceConfig.RunConfig, error) {
++	// Ignore detached NICs.
++	if !util.IsTrueOrEmpty(d.config["attached"]) {
++		return &deviceConfig.RunConfig{}, nil
++	}
++
+ 	runConf := deviceConfig.RunConfig{
+ 		PostHooks: []func() error{d.postStop},
+ 	}
+@@ -1628,8 +1633,8 @@ func (d *nicOVN) State() (*api.InstanceStateNetwork, error) {
+ 
+ // Register sets up anything needed on startup.
+ func (d *nicOVN) Register() error {
+-	// Skip when not using a managed network.
+-	if d.config["network"] == "" {
++	// Skip when detached or not using a managed network.
++	if d.config["network"] == "" || !util.IsTrueOrEmpty(d.config["attached"]) {
+ 		return nil
+ 	}
+ 
+diff --git a/internal/server/device/nic_p2p.go b/internal/server/device/nic_p2p.go
+index 72d9aad530..c595950a55 100644
+--- a/internal/server/device/nic_p2p.go
++++ b/internal/server/device/nic_p2p.go
+@@ -382,6 +382,11 @@ func (d *nicP2P) Update(oldDevices deviceConfig.Devices, isRunning bool) error {
+ 
+ // Stop is run when the device is removed from the instance.
+ func (d *nicP2P) Stop() (*deviceConfig.RunConfig, error) {
++	// Ignore detached NICs.
++	if !util.IsTrueOrEmpty(d.config["attached"]) {
++		return &deviceConfig.RunConfig{}, nil
++	}
++
+ 	// Populate device config with volatile fields (hwaddr and host_name) if needed.
+ 	networkVethFillFromVolatile(d.config, d.volatileGet())
+ 
+diff --git a/internal/server/device/nic_physical.go b/internal/server/device/nic_physical.go
+index dee518348a..4f46b93c74 100644
+--- a/internal/server/device/nic_physical.go
++++ b/internal/server/device/nic_physical.go
+@@ -466,6 +466,11 @@ func (d *nicPhysical) startVMUSB(name string) (*deviceConfig.RunConfig, error) {
+ 
+ // Stop is run when the device is removed from the instance.
+ func (d *nicPhysical) Stop() (*deviceConfig.RunConfig, error) {
++	// Ignore detached NICs.
++	if !util.IsTrueOrEmpty(d.config["attached"]) {
++		return &deviceConfig.RunConfig{}, nil
++	}
++
+ 	// Handle the case where the parent is a bridge.
+ 	isParentBridge := util.PathExists(fmt.Sprintf("/sys/class/net/%s/bridge", d.config["parent"]))
+ 	if isParentBridge {
+@@ -536,7 +541,8 @@ func (d *nicPhysical) postStop() error {
+ 		if err != nil {
+ 			return err
+ 		}
+-	} else if d.inst.Type() == instancetype.Container {
++	} else if d.inst.Type() == instancetype.Container && v["host_name"] != "" {
++		// Only restore the parent interface if it was handed to the instance.
+ 		hostName := network.GetHostDevice(d.config["parent"], d.config["vlan"])
+ 
+ 		// This will delete the parent interface if we created it for VLAN parent.
+diff --git a/internal/server/device/nic_routed.go b/internal/server/device/nic_routed.go
+index bcd434afff..207149b5de 100644
+--- a/internal/server/device/nic_routed.go
++++ b/internal/server/device/nic_routed.go
+@@ -972,6 +972,11 @@ func (d *nicRouted) Update(oldDevices deviceConfig.Devices, isRunning bool) erro
+ 
+ // Stop is run when the device is removed from the instance.
+ func (d *nicRouted) Stop() (*deviceConfig.RunConfig, error) {
++	// Ignore detached NICs.
++	if !util.IsTrueOrEmpty(d.config["attached"]) {
++		return &deviceConfig.RunConfig{}, nil
++	}
++
+ 	// Populate device config with volatile fields (hwaddr and host_name) if needed.
+ 	networkVethFillFromVolatile(d.config, d.volatileGet())
+ 
+diff --git a/internal/server/device/nic_sriov.go b/internal/server/device/nic_sriov.go
+index 52a08ef3a4..e85e7f1f51 100644
+--- a/internal/server/device/nic_sriov.go
++++ b/internal/server/device/nic_sriov.go
+@@ -350,6 +350,11 @@ func (d *nicSRIOV) Start() (*deviceConfig.RunConfig, error) {
+ 
+ // Stop is run when the device is removed from the instance.
+ func (d *nicSRIOV) Stop() (*deviceConfig.RunConfig, error) {
++	// Ignore detached NICs.
++	if !util.IsTrueOrEmpty(d.config["attached"]) {
++		return &deviceConfig.RunConfig{}, nil
++	}
++
+ 	v := d.volatileGet()
+ 	runConf := deviceConfig.RunConfig{
+ 		PostHooks: []func() error{d.postStop},

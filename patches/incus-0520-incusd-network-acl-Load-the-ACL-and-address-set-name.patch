@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:38:37 -0500
+Subject: [PATCH] incusd/network/acl: Load the ACL and address set names once
+ per validation
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 35550e832b727366df07472444b8e67328ed883b)
+---
+ internal/server/network/acl/driver_common.go | 91 ++++++++++++--------
+ 1 file changed, 53 insertions(+), 38 deletions(-)
+
+diff --git a/internal/server/network/acl/driver_common.go b/internal/server/network/acl/driver_common.go
+index f29dfcd2c9..47cb934043 100644
+--- a/internal/server/network/acl/driver_common.go
++++ b/internal/server/network/acl/driver_common.go
+@@ -267,9 +267,20 @@ func (d *common) validateConfig(info *api.NetworkACLPut) error {
+ 		info.Egress[i].Normalise()
+ 	}
+ 
++	var validSubjectNames []string
++	var addressSetNames []string
++
++	// Load the names that rule subjects can reference once for all rules.
++	if len(info.Ingress) > 0 || len(info.Egress) > 0 {
++		validSubjectNames, addressSetNames, err = d.ruleSubjectNames()
++		if err != nil {
++			return err
++		}
++	}
++
+ 	// Validate each ingress rule.
+ 	for i, ingressRule := range info.Ingress {
+-		err := d.validateRule(ruleDirectionIngress, ingressRule)
++		err := d.validateRule(ruleDirectionIngress, ingressRule, validSubjectNames, addressSetNames)
+ 		if err != nil {
+ 			return fmt.Errorf("Invalid ingress rule %d: %w", i, err)
+ 		}
+@@ -288,7 +299,7 @@ func (d *common) validateConfig(info *api.NetworkACLPut) error {
+ 
+ 	// Validate each egress rule.
+ 	for i, egressRule := range info.Egress {
+-		err := d.validateRule(ruleDirectionEgress, egressRule)
++		err := d.validateRule(ruleDirectionEgress, egressRule, validSubjectNames, addressSetNames)
+ 		if err != nil {
+ 			return fmt.Errorf("Invalid egress rule %d: %w", i, err)
+ 		}
+@@ -339,55 +350,63 @@ func (d *common) validateConfigMap(config map[string]string, rules map[string]fu
+ 	return nil
+ }
+ 
+-// validateRule validates the rule supplied.
+-func (d *common) validateRule(direction ruleDirection, rule api.NetworkACLRule) error {
+-	// Validate Action field (required).
+-	if !slices.Contains(ValidActions, rule.Action) {
+-		return fmt.Errorf("Action must be one of: %s", strings.Join(ValidActions, ", "))
+-	}
+-
+-	// Validate State field (required).
+-	validStates := []string{"enabled", "disabled", "logged"}
+-	if !slices.Contains(validStates, rule.State) {
+-		return fmt.Errorf("State must be one of: %s", strings.Join(validStates, ", "))
+-	}
++// ruleSubjectNames returns the valid ACL or special classifier names and the address set names of the project.
++func (d *common) ruleSubjectNames() ([]string, []string, error) {
++	validSubjectNames := make([]string, 0, len(ruleSubjectInternalAliases)+len(ruleSubjectExternalAliases))
++	validSubjectNames = append(validSubjectNames, ruleSubjectInternalAliases...)
++	validSubjectNames = append(validSubjectNames, ruleSubjectExternalAliases...)
+ 
+-	var acls map[string]int64
++	var addressSetNames []string
+ 
+ 	err := d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+-		var err error
++		dbACLs, err := dbCluster.GetNetworkACLs(ctx, tx.Tx(), dbCluster.NetworkACLFilter{Project: &d.projectName})
++		if err != nil {
++			return fmt.Errorf("Failed getting network ACLs for security ACL subject validation: %w", err)
++		}
++
++		for _, dbACL := range dbACLs {
++			validSubjectNames = append(validSubjectNames, dbACL.Name)
++		}
+ 
+-		// Get map of ACL names to DB IDs (used for generating OVN port group names).
+-		dbAcls, err := dbCluster.GetNetworkACLs(ctx, tx.Tx(), dbCluster.NetworkACLFilter{Project: &d.projectName})
++		dbSets, err := dbCluster.GetNetworkAddressSets(ctx, tx.Tx(), dbCluster.NetworkAddressSetFilter{Project: &d.projectName})
+ 		if err != nil {
+-			return err
++			return fmt.Errorf("Failed getting network address sets for subject validation: %w", err)
+ 		}
+ 
+-		acls = make(map[string]int64, len(dbAcls))
+-		for _, acl := range dbAcls {
+-			acls[acl.Name] = int64(acl.ID)
++		for _, dbSet := range dbSets {
++			addressSetNames = append(addressSetNames, dbSet.Name)
+ 		}
+ 
+ 		return nil
+ 	})
+ 	if err != nil {
+-		return fmt.Errorf("Failed getting network ACLs for security ACL subject validation: %w", err)
++		return nil, nil, err
+ 	}
+ 
+-	validSubjectNames := make([]string, 0, len(acls)+len(ruleSubjectInternalAliases)+len(ruleSubjectExternalAliases))
+-	validSubjectNames = append(validSubjectNames, ruleSubjectInternalAliases...)
+-	validSubjectNames = append(validSubjectNames, ruleSubjectExternalAliases...)
++	return validSubjectNames, addressSetNames, nil
++}
++
++// validateRule validates the rule supplied.
++// Accepts the validSubjectNames and addressSetNames lists returned by ruleSubjectNames.
++func (d *common) validateRule(direction ruleDirection, rule api.NetworkACLRule, validSubjectNames []string, addressSetNames []string) error {
++	// Validate Action field (required).
++	if !slices.Contains(ValidActions, rule.Action) {
++		return fmt.Errorf("Action must be one of: %s", strings.Join(ValidActions, ", "))
++	}
+ 
+-	for aclName := range acls {
+-		validSubjectNames = append(validSubjectNames, aclName)
++	// Validate State field (required).
++	validStates := []string{"enabled", "disabled", "logged"}
++	if !slices.Contains(validStates, rule.State) {
++		return fmt.Errorf("State must be one of: %s", strings.Join(validStates, ", "))
+ 	}
+ 
++	var err error
+ 	var srcHasName, srcHasIPv4, srcHasIPv6 bool
+ 	var dstHasName, dstHasIPv4, dstHasIPv6 bool
+ 
+ 	// Validate Source field.
+ 	if rule.Source != "" {
+-		srcHasName, srcHasIPv4, srcHasIPv6, err = d.validateRuleSubjects("Source", direction, util.SplitNTrimSpace(rule.Source, ",", -1, false), validSubjectNames)
++		srcHasName, srcHasIPv4, srcHasIPv6, err = d.validateRuleSubjects("Source", direction, util.SplitNTrimSpace(rule.Source, ",", -1, false), validSubjectNames, addressSetNames)
+ 		if err != nil {
+ 			return fmt.Errorf("Invalid Source: %w", err)
+ 		}
+@@ -395,7 +414,7 @@ func (d *common) validateRule(direction ruleDirection, rule api.NetworkACLRule)
+ 
+ 	// Validate Destination field.
+ 	if rule.Destination != "" {
+-		dstHasName, dstHasIPv4, dstHasIPv6, err = d.validateRuleSubjects("Destination", direction, util.SplitNTrimSpace(rule.Destination, ",", -1, false), validSubjectNames)
++		dstHasName, dstHasIPv4, dstHasIPv6, err = d.validateRuleSubjects("Destination", direction, util.SplitNTrimSpace(rule.Destination, ",", -1, false), validSubjectNames, addressSetNames)
+ 		if err != nil {
+ 			return fmt.Errorf("Invalid Destination: %w", err)
+ 		}
+@@ -511,8 +530,9 @@ func (d *common) validateRule(direction ruleDirection, rule api.NetworkACLRule)
+ 
+ // validateRuleSubjects checks that the source or destination subjects for a rule are valid.
+ // Accepts a validSubjectNames list of valid ACL or special classifier names.
++// Accepts an addressSetNames list of the address sets existing in the project.
+ // Returns whether the subjects include names, IPv4 and IPv6 addresses respectively.
+-func (d *common) validateRuleSubjects(fieldName string, direction ruleDirection, subjects []string, validSubjectNames []string) (bool, bool, bool, error) {
++func (d *common) validateRuleSubjects(fieldName string, direction ruleDirection, subjects []string, validSubjectNames []string, addressSetNames []string) (bool, bool, bool, error) {
+ 	// Check if named subjects are allowed in field/direction combination.
+ 	allowSubjectNames := (fieldName == "Source" && direction == ruleDirectionIngress) || (fieldName == "Destination" && direction == ruleDirectionEgress)
+ 
+@@ -604,13 +624,8 @@ func (d *common) validateRuleSubjects(fieldName string, direction ruleDirection,
+ 			addrSetName := strings.Trim(subject, "$")
+ 
+ 			// Check that the address set exists.
+-			err := d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+-				var err error
+-				_, err = dbCluster.GetNetworkAddressSet(ctx, tx.Tx(), d.Project(), addrSetName)
+-				return err
+-			})
+-			if err != nil {
+-				return 0, fmt.Errorf("Failed getting network address set %q for subject validation: %w", addrSetName, err)
++			if !slices.Contains(addressSetNames, addrSetName) {
++				return 0, api.StatusErrorf(http.StatusNotFound, "Network address set %q not found", addrSetName)
+ 			}
+ 
+ 			return 0, nil // Found valid subject.

@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:33:24 -0500
+Subject: [PATCH] incusd/auth/openfga: Use streamed object listing for the
+ permission checker
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 7d2b77b9046e748ed5f7e3f18fbe09a47b83fa8f)
+---
+ internal/server/auth/driver_openfga.go | 21 ++++++++++++++++++---
+ 1 file changed, 18 insertions(+), 3 deletions(-)
+
+diff --git a/internal/server/auth/driver_openfga.go b/internal/server/auth/driver_openfga.go
+index 8775d8f4c6..b1ff815acd 100644
+--- a/internal/server/auth/driver_openfga.go
++++ b/internal/server/auth/driver_openfga.go
+@@ -359,7 +359,9 @@ func (f *FGA) GetPermissionChecker(ctx context.Context, r *http.Request, entitle
+ 	logCtx["protocol"] = details.Protocol
+ 
+ 	f.logger.Debug("Listing related objects for user", logCtx)
+-	resp, err := f.client.ListObjects(ctx).Body(client.ClientListObjectsRequest{
++
++	// The ListObjects API silently caps its results (1000 by default), so use the streamed variant instead.
++	resp, err := f.client.StreamedListObjects(ctx).Body(client.ClientStreamedListObjectsRequest{
+ 		User:     ObjectUser(username).String(),
+ 		Relation: string(entitlement),
+ 		Type:     string(objectType),
+@@ -368,10 +370,23 @@ func (f *FGA) GetPermissionChecker(ctx context.Context, r *http.Request, entitle
+ 		return nil, fmt.Errorf("Failed to OpenFGA objects of type %q with relation %q for user %q: %w", objectType, entitlement, username, err)
+ 	}
+ 
+-	objects := resp.GetObjects()
++	defer resp.Close()
++
++	objects := map[string]struct{}{}
++	for object := range resp.Objects {
++		objects[object.Object] = struct{}{}
++	}
++
++	// A failed stream also ends the list, so don't treat a partial one as complete.
++	err = <-resp.Errors
++	if err != nil {
++		return nil, fmt.Errorf("Failed to list OpenFGA objects of type %q with relation %q for user %q: %w", objectType, entitlement, username, err)
++	}
+ 
+ 	return func(object Object) bool {
+-		return slices.Contains(objects, object.String())
++		_, ok := objects[object.String()]
++
++		return ok
+ 	}, nil
+ }
+ 

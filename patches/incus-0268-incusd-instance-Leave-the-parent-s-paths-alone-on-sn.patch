@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:35:38 -0500
+Subject: [PATCH] incusd/instance: Leave the parent's paths alone on snapshot
+ rename and creation
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 08256b5fe575ca71151ecb54963f0f5dc7d39bd6)
+---
+ .../server/instance/drivers/driver_lxc.go     | 47 ++++++++++---------
+ .../server/instance/drivers/driver_qemu.go    | 45 ++++++++++--------
+ internal/server/instance/instance_utils.go    |  4 +-
+ 3 files changed, 53 insertions(+), 43 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index d3cfc2db3c..f587089a9e 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -4842,8 +4842,10 @@ func (d *lxc) Rename(newName string, applyTemplateTrigger bool) error {
+ 
+ 	defer op.Done(nil)
+ 
+-	// Clean things up.
+-	d.cleanup()
++	// Clean things up (a snapshot's paths are nested in those of its instance).
++	if !d.IsSnapshot() {
++		d.cleanup()
++	}
+ 
+ 	pool, err := storagePools.LoadByInstance(d.state, d)
+ 	if err != nil {
+@@ -4918,25 +4920,28 @@ func (d *lxc) Rename(newName string, applyTemplateTrigger bool) error {
+ 		return fmt.Errorf("Failed renaming instance: %w", err)
+ 	}
+ 
+-	// Rename the logging path.
+-	newFullName := project.Instance(d.Project().Name, d.Name())
+-	_ = os.RemoveAll(internalUtil.LogPath(newFullName))
+-	if util.PathExists(d.LogPath()) {
+-		err := os.Rename(d.LogPath(), internalUtil.LogPath(newFullName))
+-		if err != nil {
+-			d.logger.Error("Failed renaming instance", ctxMap)
+-			return fmt.Errorf("Failed renaming instance: %w", err)
++	// Move the host-side paths (a snapshot has none of its own).
++	if !d.IsSnapshot() {
++		// Rename the logging path.
++		newFullName := project.Instance(d.Project().Name, d.Name())
++		_ = os.RemoveAll(internalUtil.LogPath(newFullName))
++		if util.PathExists(d.LogPath()) {
++			err := os.Rename(d.LogPath(), internalUtil.LogPath(newFullName))
++			if err != nil {
++				d.logger.Error("Failed renaming instance", ctxMap)
++				return fmt.Errorf("Failed renaming instance: %w", err)
++			}
+ 		}
+-	}
+ 
+-	// Rename the runtime path.
+-	newFullName = project.Instance(d.Project().Name, d.Name())
+-	_ = os.RemoveAll(internalUtil.RunPath(newFullName))
+-	if util.PathExists(d.RunPath()) {
+-		err := os.Rename(d.RunPath(), internalUtil.RunPath(newFullName))
+-		if err != nil {
+-			d.logger.Error("Failed renaming instance", ctxMap)
+-			return fmt.Errorf("Failed renaming instance: %w", err)
++		// Rename the runtime path.
++		newFullName = project.Instance(d.Project().Name, d.Name())
++		_ = os.RemoveAll(internalUtil.RunPath(newFullName))
++		if util.PathExists(d.RunPath()) {
++			err := os.Rename(d.RunPath(), internalUtil.RunPath(newFullName))
++			if err != nil {
++				d.logger.Error("Failed renaming instance", ctxMap)
++				return fmt.Errorf("Failed renaming instance: %w", err)
++			}
+ 		}
+ 	}
+ 
+@@ -9219,7 +9224,7 @@ func (d *lxc) removeUnixDevices() error {
+ 
+ 		// Unmount bind mounts left behind by a failed restore before removing their mountpoints.
+ 		devicePath := filepath.Join(d.DevicesPath(), f.Name())
+-		err := unix.Unmount(devicePath, 0)
++		err := unix.Unmount(devicePath, unix.UMOUNT_NOFOLLOW)
+ 		if err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+ 			errs = append(errs, fmt.Errorf("Failed unmounting unix device %q: %w", devicePath, err))
+ 			continue
+@@ -9393,7 +9398,7 @@ func (d *lxc) removeDiskDevices() error {
+ 		}
+ 
+ 		// Always try to unmount the host side
+-		_ = unix.Unmount(filepath.Join(d.DevicesPath(), f.Name()), unix.MNT_DETACH)
++		_ = unix.Unmount(filepath.Join(d.DevicesPath(), f.Name()), unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW)
+ 
+ 		// Remove the entry
+ 		diskPath := filepath.Join(d.DevicesPath(), f.Name())
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 4087437110..ef66e0d626 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -7288,8 +7288,10 @@ func (d *qemu) Rename(newName string, applyTemplateTrigger bool) error {
+ 
+ 	defer op.Done(nil)
+ 
+-	// Clean things up.
+-	d.cleanup()
++	// Clean things up (a snapshot's paths are nested in those of its instance).
++	if !d.IsSnapshot() {
++		d.cleanup()
++	}
+ 
+ 	pool, err := storagePools.LoadByInstance(d.state, d)
+ 	if err != nil {
+@@ -7363,25 +7365,28 @@ func (d *qemu) Rename(newName string, applyTemplateTrigger bool) error {
+ 		return err
+ 	}
+ 
+-	// Rename the logging path.
+-	newFullName := project.Instance(d.Project().Name, d.Name())
+-	_ = os.RemoveAll(internalUtil.LogPath(newFullName))
+-	if util.PathExists(d.LogPath()) {
+-		err := os.Rename(d.LogPath(), internalUtil.LogPath(newFullName))
+-		if err != nil {
+-			d.logger.Error("Failed renaming instance", ctxMap)
+-			return err
++	// Move the host-side paths (a snapshot has none of its own).
++	if !d.IsSnapshot() {
++		// Rename the logging path.
++		newFullName := project.Instance(d.Project().Name, d.Name())
++		_ = os.RemoveAll(internalUtil.LogPath(newFullName))
++		if util.PathExists(d.LogPath()) {
++			err := os.Rename(d.LogPath(), internalUtil.LogPath(newFullName))
++			if err != nil {
++				d.logger.Error("Failed renaming instance", ctxMap)
++				return err
++			}
+ 		}
+-	}
+ 
+-	// Rename the runtime path.
+-	newFullName = project.Instance(d.Project().Name, d.Name())
+-	_ = os.RemoveAll(internalUtil.RunPath(newFullName))
+-	if util.PathExists(d.RunPath()) {
+-		err := os.Rename(d.RunPath(), internalUtil.RunPath(newFullName))
+-		if err != nil {
+-			d.logger.Error("Failed renaming instance", ctxMap)
+-			return err
++		// Rename the runtime path.
++		newFullName = project.Instance(d.Project().Name, d.Name())
++		_ = os.RemoveAll(internalUtil.RunPath(newFullName))
++		if util.PathExists(d.RunPath()) {
++			err := os.Rename(d.RunPath(), internalUtil.RunPath(newFullName))
++			if err != nil {
++				d.logger.Error("Failed renaming instance", ctxMap)
++				return err
++			}
+ 		}
+ 	}
+ 
+@@ -8379,7 +8384,7 @@ func (d *qemu) removeDiskDevices() error {
+ 		}
+ 
+ 		// Always try to unmount the host side.
+-		_ = unix.Unmount(filepath.Join(d.DevicesPath(), f.Name()), unix.MNT_DETACH)
++		_ = unix.Unmount(filepath.Join(d.DevicesPath(), f.Name()), unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW)
+ 
+ 		// Remove the entry.
+ 		diskPath := filepath.Join(d.DevicesPath(), f.Name())
+diff --git a/internal/server/instance/instance_utils.go b/internal/server/instance/instance_utils.go
+index 7bd444c60a..722730ac9e 100644
+--- a/internal/server/instance/instance_utils.go
++++ b/internal/server/instance/instance_utils.go
+@@ -1056,8 +1056,8 @@ func CreateInternal(s *state.State, args db.InstanceArgs, op *operations.Operati
+ 
+ 	reverter.Add(cleanup)
+ 
+-	// Wipe any existing log for this instance name.
+-	if clearLogDir {
++	// Wipe any existing log for this instance name (snapshot paths are inside of the parent's).
++	if clearLogDir && !inst.IsSnapshot() {
+ 		_ = os.RemoveAll(inst.LogPath())
+ 		_ = os.RemoveAll(inst.RunPath())
+ 	}

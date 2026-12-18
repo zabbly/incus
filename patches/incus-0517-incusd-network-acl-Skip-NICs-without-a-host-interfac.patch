@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:36:24 -0500
+Subject: [PATCH] incusd/network/acl: Skip NICs without a host interface when
+ reloading ACL users
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 32b63ddd3c453895fcd2aba438991af8896187c8)
+---
+ internal/server/network/acl/acl_bridge.go | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/internal/server/network/acl/acl_bridge.go b/internal/server/network/acl/acl_bridge.go
+index 31ce19c25c..f3e6f61836 100644
+--- a/internal/server/network/acl/acl_bridge.go
++++ b/internal/server/network/acl/acl_bridge.go
+@@ -6,6 +6,7 @@ import (
+ 	"github.com/lxc/incus/v7/internal/server/instance"
+ 	"github.com/lxc/incus/v7/internal/server/state"
+ 	"github.com/lxc/incus/v7/shared/logger"
++	"github.com/lxc/incus/v7/shared/util"
+ )
+ 
+ // BridgeUpdateACLs forces the update of all NIC devices who have the changed ACL applied.
+@@ -34,6 +35,13 @@ func BridgeUpdateACLs(s *state.State, l logger.Logger, aclProjectName string, ac
+ 			continue
+ 		}
+ 
++		// Skip NICs without a host interface as the instance can remove its own.
++		hostName := inst.LocalConfig()[fmt.Sprintf("volatile.%s.host_name", aclNetDevice.DeviceName)]
++		if hostName == "" || !util.PathExists(fmt.Sprintf("/sys/class/net/%s", hostName)) {
++			l.Warn("Skipping network ACL update for NIC without host interface", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "device": aclNetDevice.DeviceName})
++			continue
++		}
++
+ 		// Trigger the device update.
+ 		err = inst.ReloadDevice(aclNetDevice.DeviceName)
+ 		if err != nil {

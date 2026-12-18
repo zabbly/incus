@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:41:22 -0500
+Subject: [PATCH] incusd: Keep instance device names unique across projects
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Used for nftables chain labels and dnsmasq host files.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 8e7cc500954c3f6be3a4af56af9c7c8cc858dd39)
+---
+ internal/server/dnsmasq/dnsmasq.go                 |  4 +---
+ .../server/firewall/drivers/drivers_nftables.go    |  8 ++++----
+ internal/server/project/project.go                 | 13 +++++++++++++
+ internal/server/project/project_test.go            | 14 ++++++++++++++
+ 4 files changed, 32 insertions(+), 7 deletions(-)
+
+diff --git a/internal/server/dnsmasq/dnsmasq.go b/internal/server/dnsmasq/dnsmasq.go
+index ae9c758c23..38aa7c493b 100644
+--- a/internal/server/dnsmasq/dnsmasq.go
++++ b/internal/server/dnsmasq/dnsmasq.go
+@@ -19,8 +19,6 @@ import (
+ 	"github.com/lxc/incus/v7/shared/util"
+ )
+ 
+-const staticAllocationDeviceSeparator = "."
+-
+ // DHCPAllocation represents an IP allocation from dnsmasq.
+ type DHCPAllocation struct {
+ 	IP             net.IP
+@@ -274,5 +272,5 @@ func DHCPAllAllocations(network string) (map[[4]byte]DHCPAllocation, map[[16]byt
+ func StaticAllocationFileName(projectName string, instanceName string, deviceName string) string {
+ 	escapedDeviceName := linux.PathNameEncode(deviceName)
+ 
+-	return strings.Join([]string{project.Instance(projectName, instanceName), escapedDeviceName}, staticAllocationDeviceSeparator)
++	return project.InstanceDevice(projectName, instanceName, escapedDeviceName)
+ }
+diff --git a/internal/server/firewall/drivers/drivers_nftables.go b/internal/server/firewall/drivers/drivers_nftables.go
+index 3ec5858024..f9fb0984b6 100644
+--- a/internal/server/firewall/drivers/drivers_nftables.go
++++ b/internal/server/firewall/drivers/drivers_nftables.go
+@@ -27,9 +27,9 @@ const (
+ 	nftablesContentTemplate = "nftablesContent"
+ )
+ 
+-// nftablesChainSeparator The "." character is specifically chosen here so as to prevent the ability for collisions
+-// between project prefix (which is empty if project is default) and device name combinations that both are allowed
+-// to contain underscores (where as instance name is not).
++// nftablesChainSeparator The "." character is specifically chosen here as instance names cannot contain it.
++// Collisions between project prefix (which is empty if project is default) and device name combinations, that both
++// are allowed to contain it, are prevented by project.InstanceDevice.
+ const nftablesChainSeparator = "."
+ 
+ // nftablesNetACLChains are the network chains used by ACL rules, in the order they can be removed.
+@@ -381,7 +381,7 @@ func (d Nftables) NetworkClear(networkName string, remove bool, _ []uint) error
+ 
+ // instanceDeviceLabel returns the unique label used for instance device chains.
+ func (d Nftables) instanceDeviceLabel(projectName, instanceName, deviceName string) string {
+-	return fmt.Sprintf("%s%s%s", project.Instance(projectName, instanceName), nftablesChainSeparator, deviceName)
++	return project.InstanceDevice(projectName, instanceName, deviceName)
+ }
+ 
+ // InstanceSetupBridgeFilter sets up the filter rules to apply bridged device IP filtering.
+diff --git a/internal/server/project/project.go b/internal/server/project/project.go
+index 4c5ec60f85..d360613010 100644
+--- a/internal/server/project/project.go
++++ b/internal/server/project/project.go
+@@ -27,6 +27,19 @@ func Instance(projectName string, instanceName string) string {
+ 	return instanceName
+ }
+ 
++// InstanceDevice returns the "<instance>.<device>" name of an instance device, prefixed as Instance does.
++func InstanceDevice(projectName string, instanceName string, deviceName string) string {
++	prefix := Instance(projectName, instanceName)
++
++	// Project names can contain dots, so device "bar_c1.eth0" of "foo" would otherwise match "eth0" of "c1" in "foo.bar".
++	_, after, _ := strings.Cut(deviceName, separator)
++	if projectName == api.ProjectDefaultName && strings.Contains(after, ".") {
++		prefix = fmt.Sprintf("%s%s%s", projectName, separator, instanceName)
++	}
++
++	return fmt.Sprintf("%s.%s", prefix, deviceName)
++}
++
+ // DNS adds ".<project>" as a suffix to instance name when the given project name is not "default".
+ func DNS(projectName string, instanceName string) string {
+ 	if projectName != api.ProjectDefaultName {
+diff --git a/internal/server/project/project_test.go b/internal/server/project/project_test.go
+index 0a00dcacd1..5e850cd29a 100644
+--- a/internal/server/project/project_test.go
++++ b/internal/server/project/project_test.go
+@@ -17,6 +17,20 @@ func ExampleInstance() {
+ 	// project_name_test1
+ }
+ 
++func ExampleInstanceDevice() {
++	name := project.InstanceDevice(api.ProjectDefaultName, "c1", "my_eth0")
++	fmt.Println(name)
++
++	name = project.InstanceDevice("foo.bar", "c1", "eth0")
++	fmt.Println(name)
++
++	name = project.InstanceDevice(api.ProjectDefaultName, "foo", "bar_c1.eth0")
++	fmt.Println(name)
++	// Output: c1.my_eth0
++	// foo.bar_c1.eth0
++	// default_foo.bar_c1.eth0
++}
++
+ func ExampleInstanceParts() {
+ 	projectName, name := project.InstanceParts("unprefixed")
+ 	fmt.Println(projectName, name)

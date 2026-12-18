@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:43:18 -0500
+Subject: [PATCH] incusd/device/nic_bridged: Refuse MAC/IP filtering and ACLs
+ on non-native bridges
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 988260ea53629987ea62ae03c10c4eb9c1945c65)
+---
+ doc/explanation/security.md           | 2 ++
+ doc/howto/network_acls.md             | 2 ++
+ internal/server/device/nic_bridged.go | 5 +++++
+ 3 files changed, 9 insertions(+)
+
+diff --git a/doc/explanation/security.md b/doc/explanation/security.md
+index 89f27240e5..eb7580f477 100644
+--- a/doc/explanation/security.md
++++ b/doc/explanation/security.md
+@@ -126,6 +126,8 @@ incus config device override <instance> <NIC> security.mac_filtering=true
+ 
+ Used together, these features can prevent an instance connected to a bridge from spoofing MAC and IP addresses.
+ These options are implemented using `nftables`.
++They require a native Linux bridge.
++A NIC using any of them can't be started on an Open vSwitch bridge.
+ 
+ It's worth noting that those options effectively prevent nested containers from using the parent network with a different MAC address (i.e using bridged or `macvlan` NICs).
+ 
+diff --git a/doc/howto/network_acls.md b/doc/howto/network_acls.md
+index b53a5c9c3f..48653774d2 100644
+--- a/doc/howto/network_acls.md
++++ b/doc/howto/network_acls.md
+@@ -230,6 +230,8 @@ When using network ACLs with a bridge network, be aware of the following limitat
+ - Unlike OVN ACLs, bridge ACLs are applied only on the boundary between the bridge and the Incus host.
+   This means they can only be used to apply network policies for traffic going to or from external networks.
+   They cannot be used for to create {spellexception}`intra-bridge` firewalls, thus firewalls that control traffic between instances connected to the same bridge, except when ACLs are applied directly to the NIC device. In that case the `reject` ACL rules applied to the ingress traffic are converted to `drop` to address `nftables` limitation.
++- ACLs applied directly to the NIC device require a native Linux bridge.
++  A NIC using them can't be started on an Open vSwitch bridge.
+ - {ref}`ACL groups and network selectors <network-acls-selectors>` are not supported.
+ - Baseline network service rules are added before ACL rules (in their respective INPUT/OUTPUT chains), because we cannot differentiate between INPUT/OUTPUT and FORWARD traffic once we have jumped into the ACL chain.
+   Because of this, ACL rules cannot be used to block baseline service rules.
+diff --git a/internal/server/device/nic_bridged.go b/internal/server/device/nic_bridged.go
+index 513d917079..59125fba41 100644
+--- a/internal/server/device/nic_bridged.go
++++ b/internal/server/device/nic_bridged.go
+@@ -1572,6 +1572,11 @@ func (d *nicBridged) setFilters(m deviceConfig.Device) (err error) {
+ 		return errors.New("Failed to set network filters: require parent defined")
+ 	}
+ 
++	// The filters rely on bridge netfilter hooks, which Open vSwitch doesn't go through.
++	if !network.IsNativeBridge(m["parent"]) {
++		return fmt.Errorf("Failed to set network filters: parent %q isn't a native Linux bridge", m["parent"])
++	}
++
+ 	// Parse device config.
+ 	mac, err := net.ParseMAC(m["hwaddr"])
+ 	if err != nil {

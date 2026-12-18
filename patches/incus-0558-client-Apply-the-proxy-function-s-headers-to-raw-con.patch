@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Sun, 6 Dec 2026 10:54:58 -0500
+Subject: [PATCH] client: Apply the proxy function's headers to raw connections
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 171ddff17def25dbcc2dc2d63947884e2eec2580)
+---
+ client/incus_instances.go | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/client/incus_instances.go b/client/incus_instances.go
+index 515498f980..c6c63b4ff8 100644
+--- a/client/incus_instances.go
++++ b/client/incus_instances.go
+@@ -1746,6 +1746,14 @@ func (r *ProtocolIncus) rawConn(method string, apiURL *url.URL, protocol string,
+ 
+ 	r.addClientHeaders(req)
+ 
++	// The proxy function also sets headers (requestor details between cluster members).
++	if httpTransport.Proxy != nil {
++		_, err = httpTransport.Proxy(req)
++		if err != nil {
++			return nil, err
++		}
++	}
++
+ 	// Add the default port if missing as the raw dialers don't apply it.
+ 	addr := apiURL.Host
+ 	if apiURL.Port() == "" {

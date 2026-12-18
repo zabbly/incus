@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:39:20 -0500
+Subject: [PATCH] incusd/storage_volumes: Check access to the source volume on
+ cross-member moves
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit c72eeda9a2be1a5a5a8006243d9e2707c48c42c9)
+---
+ cmd/incusd/storage_volumes.go | 21 ++++++++++++++++-----
+ 1 file changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/cmd/incusd/storage_volumes.go b/cmd/incusd/storage_volumes.go
+index ed39c634be..5b4286270b 100644
+--- a/cmd/incusd/storage_volumes.go
++++ b/cmd/incusd/storage_volumes.go
+@@ -1480,6 +1480,22 @@ func storagePoolVolumePost(d *Daemon, r *http.Request) response.Response {
+ 
+ 	// Check if clustered.
+ 	if s.ServerClustered && target != "" && req.Source.Location != "" && req.Migration {
++		srcPool, err := storagePools.LoadByName(s, srcPoolName)
++		if err != nil {
++			return response.SmartError(err)
++		}
++
++		// The access handler checked the volume on the target member, so check the one being moved.
++		var srcLocation string
++		if !srcPool.Driver().Info().Remote {
++			srcLocation = req.Source.Location
++		}
++
++		err = s.Authorizer.CheckPermission(r.Context(), r, auth.ObjectStorageVolume(projectName, srcPoolName, volumeTypeName, volumeName, srcLocation), auth.EntitlementCanEdit)
++		if err != nil {
++			return response.SmartError(err)
++		}
++
+ 		var sourceNodeOffline bool
+ 
+ 		err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+@@ -1519,11 +1535,6 @@ func storagePoolVolumePost(d *Daemon, r *http.Request) response.Response {
+ 				return resp
+ 			}
+ 
+-			srcPool, err := storagePools.LoadByName(s, srcPoolName)
+-			if err != nil {
+-				return response.SmartError(err)
+-			}
+-
+ 			if srcPool.Driver().Info().Remote {
+ 				var dbVolume *db.StorageVolume
+ 				var volumeNotFound bool

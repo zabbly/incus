@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:46:39 -0500
+Subject: [PATCH] incusd/device/nic_ovn: Reject ACLs needing a peer of another
+ network
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit a5572522db640a2374b5c6bb1a9d453ecbcd13bc)
+---
+ internal/server/device/nic_ovn.go      | 11 +++++--
+ internal/server/network/acl/acl_ovn.go | 45 ++++++++++++++++++++++++++
+ 2 files changed, 54 insertions(+), 2 deletions(-)
+
+diff --git a/internal/server/device/nic_ovn.go b/internal/server/device/nic_ovn.go
+index 85d4045dab..72c4879406 100644
+--- a/internal/server/device/nic_ovn.go
++++ b/internal/server/device/nic_ovn.go
+@@ -629,9 +629,16 @@ func (d *nicOVN) validateConfig(instConf instance.ConfigReader, partialValidatio
+ 		}
+ 	}
+ 
+-	// Check Security ACLs exist.
++	// Check Security ACLs exist and can be applied to the network.
+ 	if d.config["security.acls"] != "" {
+-		err = acl.Exists(d.state, networkProjectName, util.SplitNTrimSpace(d.config["security.acls"], ",", -1, true)...)
++		aclNames := util.SplitNTrimSpace(d.config["security.acls"], ",", -1, true)
++
++		err = acl.Exists(d.state, networkProjectName, aclNames...)
++		if err != nil {
++			return err
++		}
++
++		err = acl.OVNValidateACLPeers(d.state, networkProjectName, d.config["network"], aclNames...)
+ 		if err != nil {
+ 			return err
+ 		}
+diff --git a/internal/server/network/acl/acl_ovn.go b/internal/server/network/acl/acl_ovn.go
+index 6f63ffac52..8ce8a4bc19 100644
+--- a/internal/server/network/acl/acl_ovn.go
++++ b/internal/server/network/acl/acl_ovn.go
+@@ -584,6 +584,51 @@ func OVNReapplyPeerACLs(s *state.State, l logger.Logger, client *ovn.NB, aclProj
+ 	return nil
+ }
+ 
++// OVNValidateACLPeers returns an error if any of the ACLs has a rule for a peer of a network other than the one specified.
++func OVNValidateACLPeers(s *state.State, projectName string, networkName string, aclNames ...string) error {
++	return s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
++		for _, aclName := range aclNames {
++			_, aclInfo, err := cluster.GetNetworkACLAPI(ctx, tx.Tx(), projectName, aclName)
++			if err != nil {
++				return fmt.Errorf("Failed loading ACL %q: %w", aclName, err)
++			}
++
++			if ovnRulesNeedOtherNetworkPeer(networkName, append(aclInfo.Ingress, aclInfo.Egress...)...) {
++				return fmt.Errorf("ACL %q requiring a peer of another network cannot be applied to network %q", aclName, networkName)
++			}
++		}
++
++		return nil
++	})
++}
++
++// ovnRulesNeedOtherNetworkPeer returns whether any enabled rule has a peer of another network as a subject.
++func ovnRulesNeedOtherNetworkPeer(networkName string, rules ...api.NetworkACLRule) bool {
++	for _, rule := range rules {
++		if rule.State == "disabled" {
++			continue
++		}
++
++		subjects := util.SplitNTrimSpace(rule.Source, ",", -1, true)
++		subjects = append(subjects, util.SplitNTrimSpace(rule.Destination, ",", -1, true)...)
++
++		for _, subject := range subjects {
++			// Only peer subjects (@<network>/<peer>) are tied to a network.
++			after, ok := strings.CutPrefix(subject, "@")
++			if !ok {
++				continue
++			}
++
++			peerNetworkName, _, ok := strings.Cut(after, "/")
++			if ok && peerNetworkName != networkName {
++				return true
++			}
++		}
++	}
++
++	return false
++}
++
+ // ovnAddReferencedACLs adds to the referencedACLNames any ACLs referenced by the rules in the supplied ACL.
+ func ovnAddReferencedACLs(info *api.NetworkACL, referencedACLNames map[string]struct{}) {
+ 	addACLNamesFrom := func(ruleSubjects []string) {

@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:20:09 -0500
+Subject: [PATCH] client: Only hash the returned part of simplestreams image
+ files
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 0b2b8355ad7ac4cb5e10852150250e129beb1a9b)
+---
+ client/incus_images.go         | 11 +++++++++++
+ client/simplestreams_images.go |  5 +++--
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/client/incus_images.go b/client/incus_images.go
+index ab6c1472c1..d5729cd9a0 100644
+--- a/client/incus_images.go
++++ b/client/incus_images.go
+@@ -872,6 +872,17 @@ func (r *ProtocolIncus) CopyImage(source ImageServer, image api.Image, args *Ima
+ 			return nil, err
+ 		}
+ 
++		// Truncate down to size
++		err = metaFile.Truncate(resp.MetaSize)
++		if err != nil {
++			return nil, err
++		}
++
++		err = rootfsFile.Truncate(resp.RootfsSize)
++		if err != nil {
++			return nil, err
++		}
++
+ 		// Export image
+ 		_, err = metaFile.Seek(0, io.SeekStart)
+ 		if err != nil {
+diff --git a/client/simplestreams_images.go b/client/simplestreams_images.go
+index 60e0c6643d..b653f367d1 100644
+--- a/client/simplestreams_images.go
++++ b/client/simplestreams_images.go
+@@ -305,7 +305,8 @@ func (r *ProtocolSimpleStreams) GetImageFile(fingerprint string, req ImageFileRe
+ 			return nil, err
+ 		}
+ 
+-		_, err := util.SafeCopy(hash256, req.MetaFile)
++		// Only hash what gets returned, a failed attempt may have left more behind.
++		_, err := util.SafeCopy(hash256, io.LimitReader(req.MetaFile, resp.MetaSize))
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -317,7 +318,7 @@ func (r *ProtocolSimpleStreams) GetImageFile(fingerprint string, req ImageFileRe
+ 			return nil, err
+ 		}
+ 
+-		_, err := util.SafeCopy(hash256, req.RootfsFile)
++		_, err := util.SafeCopy(hash256, io.LimitReader(req.RootfsFile, resp.RootfsSize))
+ 		if err != nil {
+ 			return nil, err
+ 		}

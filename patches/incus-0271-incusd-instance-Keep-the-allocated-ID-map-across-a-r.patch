@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:38:07 -0500
+Subject: [PATCH] incusd/instance: Keep the allocated ID map across a rebuild
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit d78930d18f2288db755e6b2c07020f176ab644f2)
+---
+ internal/server/instance/drivers/driver_common.go | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_common.go b/internal/server/instance/drivers/driver_common.go
+index 2894833bd1..012630923c 100644
+--- a/internal/server/instance/drivers/driver_common.go
++++ b/internal/server/instance/drivers/driver_common.go
+@@ -780,8 +780,7 @@ func (d *common) rebuildCommon(inst instance.Instance, img *api.Image, op *opera
+ 		instLocalConfig["volatile.uuid.generation"] = instLocalConfig["volatile.uuid"]
+ 	}
+ 
+-	// Reset relevant volatile keys.
+-	delete(instLocalConfig, "volatile.idmap.next")
++	// Reset the on-disk idmap (the map allocated for the next start still applies).
+ 	delete(instLocalConfig, "volatile.last_state.idmap")
+ 
+ 	pool, err := d.getStoragePool()

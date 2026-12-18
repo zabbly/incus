@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:55:13 -0500
+Subject: [PATCH] incusd/instance/drivers: Use the new name for the host paths
+ on rename
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit c1298183e2ed86bd8adb040776f681b0151613d6)
+---
+ cmd/incusd/instance_test.go                     | 15 +++++++++++++++
+ internal/server/instance/drivers/driver_lxc.go  |  3 +--
+ internal/server/instance/drivers/driver_qemu.go |  3 +--
+ 3 files changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/cmd/incusd/instance_test.go b/cmd/incusd/instance_test.go
+index 34852aa25b..e7c6a32c98 100644
+--- a/cmd/incusd/instance_test.go
++++ b/cmd/incusd/instance_test.go
+@@ -5,6 +5,8 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net"
++	"os"
++	"path/filepath"
+ 	"testing"
+ 	"time"
+ 
+@@ -372,8 +374,21 @@ func (s *containerTestSuite) TestContainer_Rename() {
+ 	op.Done(nil)
+ 	defer func() { _ = c.Delete(true, true) }()
+ 
++	// Leave logs behind under the new name, as a deleted instance does.
++	oldLogPath := c.LogPath()
++	newLogPath := internalUtil.LogPath("testFoo2")
++	s.Req.NoError(os.MkdirAll(oldLogPath, 0o700))
++	s.Req.NoError(os.MkdirAll(newLogPath, 0o700))
++	s.Req.NoError(os.WriteFile(filepath.Join(oldLogPath, "console.log"), []byte("own"), 0o600))
++	s.Req.NoError(os.WriteFile(filepath.Join(newLogPath, "console.log"), []byte("leftover"), 0o600))
++
+ 	s.Req.Nil(c.Rename("testFoo2", true), "Failed to rename the container.")
+ 	s.Req.Equal(internalUtil.VarPath("containers", "testFoo2"), c.Path())
++
++	content, err := os.ReadFile(c.ConsoleBufferLogPath())
++	s.Req.NoError(err)
++	s.Req.Equal("own", string(content))
++	s.Req.NoDirExists(oldLogPath)
+ }
+ 
+ func (s *containerTestSuite) TestContainer_findIdmap_isolated() {
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 29fce26cd8..78696af2b6 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -5015,7 +5015,7 @@ func (d *lxc) Rename(newName string, applyTemplateTrigger bool) error {
+ 	// Move the host-side paths (a snapshot has none of its own).
+ 	if !d.IsSnapshot() {
+ 		// Rename the logging path.
+-		newFullName := project.Instance(d.Project().Name, d.Name())
++		newFullName := project.Instance(d.Project().Name, newName)
+ 		_ = os.RemoveAll(internalUtil.LogPath(newFullName))
+ 		if util.PathExists(d.LogPath()) {
+ 			err := os.Rename(d.LogPath(), internalUtil.LogPath(newFullName))
+@@ -5026,7 +5026,6 @@ func (d *lxc) Rename(newName string, applyTemplateTrigger bool) error {
+ 		}
+ 
+ 		// Rename the runtime path.
+-		newFullName = project.Instance(d.Project().Name, d.Name())
+ 		_ = os.RemoveAll(internalUtil.RunPath(newFullName))
+ 		if util.PathExists(d.RunPath()) {
+ 			err := os.Rename(d.RunPath(), internalUtil.RunPath(newFullName))
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 381146dbf5..a4da15bb18 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -7400,7 +7400,7 @@ func (d *qemu) Rename(newName string, applyTemplateTrigger bool) error {
+ 	// Move the host-side paths (a snapshot has none of its own).
+ 	if !d.IsSnapshot() {
+ 		// Rename the logging path.
+-		newFullName := project.Instance(d.Project().Name, d.Name())
++		newFullName := project.Instance(d.Project().Name, newName)
+ 		_ = os.RemoveAll(internalUtil.LogPath(newFullName))
+ 		if util.PathExists(d.LogPath()) {
+ 			err := os.Rename(d.LogPath(), internalUtil.LogPath(newFullName))
+@@ -7411,7 +7411,6 @@ func (d *qemu) Rename(newName string, applyTemplateTrigger bool) error {
+ 		}
+ 
+ 		// Rename the runtime path.
+-		newFullName = project.Instance(d.Project().Name, d.Name())
+ 		_ = os.RemoveAll(internalUtil.RunPath(newFullName))
+ 		if util.PathExists(d.RunPath()) {
+ 			err := os.Rename(d.RunPath(), internalUtil.RunPath(newFullName))

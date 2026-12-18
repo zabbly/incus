@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:28:24 -0500
+Subject: [PATCH] incusd/auth/oidc: Only accept GET without a body on the OIDC
+ callback
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit de64c6705ce213fec719714dca2785ec8ac4ff15)
+---
+ internal/server/auth/oidc/oidc.go | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/internal/server/auth/oidc/oidc.go b/internal/server/auth/oidc/oidc.go
+index 9c5ac327c7..0b9ed34909 100644
+--- a/internal/server/auth/oidc/oidc.go
++++ b/internal/server/auth/oidc/oidc.go
+@@ -188,6 +188,15 @@ func (o *Verifier) Logout(w http.ResponseWriter, r *http.Request) {
+ 
+ // Callback handles the redirect back from the OIDC provider and completes the login flow.
+ func (o *Verifier) Callback(w http.ResponseWriter, r *http.Request) {
++	// The provider redirects the browser here, so this is always a GET request.
++	if r.Method != http.MethodGet {
++		http.Error(w, "Only GET is supported", http.StatusMethodNotAllowed)
++		return
++	}
++
++	// The parameters are in the query string, keep the body away from form parsing.
++	r.Body = http.NoBody
++
+ 	// Get the provider.
+ 	provider, err := o.getProvider(r)
+ 	if err != nil {

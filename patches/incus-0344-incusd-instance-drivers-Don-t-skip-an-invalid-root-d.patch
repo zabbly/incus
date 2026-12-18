@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:48:54 -0500
+Subject: [PATCH] incusd/instance/drivers: Don't skip an invalid root disk on
+ restore
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit ee0749d75f4ef08d812ffc8db6f3ee9a86341243)
+---
+ .../server/instance/drivers/driver_common.go  | 24 ++++++++++++++++++-
+ .../server/instance/drivers/driver_lxc.go     |  9 +++++++
+ .../server/instance/drivers/driver_qemu.go    |  9 +++++++
+ 3 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/instance/drivers/driver_common.go b/internal/server/instance/drivers/driver_common.go
+index 672e4ace81..eb5e29ca41 100644
+--- a/internal/server/instance/drivers/driver_common.go
++++ b/internal/server/instance/drivers/driver_common.go
+@@ -1431,6 +1431,22 @@ func (d *common) devicesRegister(inst instance.Instance) {
+ 	}
+ }
+ 
++// validateRestore checks the root disk of the snapshot to restore, as devicesUpdate can't skip it like other devices.
++func (d *common) validateRestore(source instance.Instance) error {
++	for _, entry := range source.ExpandedDevices().Sorted() {
++		if !internalInstance.IsRootDiskDevice(entry.Config) {
++			continue
++		}
++
++		err := device.Validate(source, d.state, entry.Name, entry.Config.Clone(), false)
++		if err != nil {
++			return fmt.Errorf("Device validation failed for %q: %w", entry.Name, err)
++		}
++	}
++
++	return nil
++}
++
+ // devicesUpdate applies device changes to an instance.
+ func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfig.Devices, addDevices deviceConfig.Devices, updateDevices deviceConfig.Devices, oldExpandedDevices deviceConfig.Devices, instanceRunning bool, userRequested bool) error {
+ 	reverter := revert.New()
+@@ -1505,6 +1521,11 @@ func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfi
+ 				return fmt.Errorf("Failed add validation for device %q: %w", entry.Name, err)
+ 			}
+ 
++			// The root disk can't be skipped as its config would be recorded without being applied.
++			if internalInstance.IsRootDiskDevice(entry.Config) {
++				return fmt.Errorf("Failed add validation for device %q: %w", entry.Name, err)
++			}
++
+ 			// If update is non-user requested (i.e from a snapshot restore), there's nothing we can
+ 			// do to fix the config and we don't want to prevent the snapshot restore so log and allow.
+ 			l.Error("Failed add validation for device, skipping as non-user requested", logger.Ctx{"err": err})
+@@ -1557,7 +1578,8 @@ func (d *common) devicesUpdate(inst instance.Instance, removeDevices deviceConfi
+ 				continue // Skip unsupported device (allows for mixed instance type profiles).
+ 			}
+ 
+-			if userRequested {
++			// The root disk can't be skipped as its config would be recorded without being applied.
++			if userRequested || internalInstance.IsRootDiskDevice(entry.Config) {
+ 				return fmt.Errorf("Failed update validation for device %q: %w", entry.Name, err)
+ 			}
+ 
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 5345daaf5c..5cd9cb6bbc 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -4470,6 +4470,15 @@ func (d *lxc) Restore(sourceContainer instance.Instance, stateful bool, diskOnly
+ 		return err
+ 	}
+ 
++	// Check the snapshot's root disk before stopping the instance and restoring its volume.
++	if !diskOnly {
++		err = d.validateRestore(sourceContainer)
++		if err != nil {
++			op.Done(err)
++			return err
++		}
++	}
++
+ 	// Stop the container.
+ 	wasRunning := d.IsRunning()
+ 	if wasRunning {
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index f7f098f966..4e95fb3bd7 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -7154,6 +7154,15 @@ func (d *qemu) Restore(source instance.Instance, stateful bool, diskOnly bool) e
+ 		return err
+ 	}
+ 
++	// Check the snapshot's root disk before stopping the instance and restoring its volume.
++	if !diskOnly {
++		err = d.validateRestore(source)
++		if err != nil {
++			op.Done(err)
++			return err
++		}
++	}
++
+ 	// Stop the instance.
+ 	wasRunning := false
+ 	if d.IsRunning() {

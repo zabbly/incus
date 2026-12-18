@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Sun, 13 Dec 2026 07:37:10 -0500
+Subject: [PATCH] incusd/storage: Validate custom volume snapshot names
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 48c5dbc77992aef7f4012250cfa6ddc4c85fda67)
+---
+ internal/server/storage/backend.go        | 12 ++++++++++++
+ internal/server/storage/drivers/volume.go |  5 +++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/internal/server/storage/backend.go b/internal/server/storage/backend.go
+index 38f7763af4..774130c140 100644
+--- a/internal/server/storage/backend.go
++++ b/internal/server/storage/backend.go
+@@ -7223,6 +7223,12 @@ func (b *backend) CreateCustomVolumeSnapshot(projectName, volName string, newSna
+ 		return errors.New("Snapshot name is not a valid snapshot name")
+ 	}
+ 
++	// The name ends up in paths and can come from a pattern.
++	err := validate.IsAPIName(newSnapshotName, false)
++	if err != nil {
++		return fmt.Errorf("Invalid snapshot name: %w", err)
++	}
++
+ 	fullSnapshotName := drivers.GetSnapshotVolumeName(volName, newSnapshotName)
+ 
+ 	// Only one snapshot is made at a time, lock before loading the volume as it may change while waiting.
+@@ -7493,6 +7499,12 @@ func (b *backend) RestoreCustomVolume(projectName, volName string, snapshotName
+ 		return err
+ 	}
+ 
++	// Check that the snapshot exists.
++	_, err = VolumeDBGet(b, projectName, drivers.GetSnapshotVolumeName(volName, snapshotName), drivers.VolumeTypeCustom)
++	if err != nil {
++		return err
++	}
++
+ 	// Check that the volume isn't in use by running instances.
+ 	err = VolumeUsedByInstanceDevices(b.state, b.Name(), projectName, &curVol.StorageVolume, true, func(dbInst db.InstanceArgs, project api.Project, usedByDevices []string) error {
+ 		inst, err := instance.Load(b.state, dbInst, project)
+diff --git a/internal/server/storage/drivers/volume.go b/internal/server/storage/drivers/volume.go
+index bc9a2d3a14..83486a2253 100644
+--- a/internal/server/storage/drivers/volume.go
++++ b/internal/server/storage/drivers/volume.go
+@@ -172,6 +172,11 @@ func (v Volume) NewSnapshot(snapshotName string) (Volume, error) {
+ 		return Volume{}, errors.New("Cannot create a snapshot volume from a snapshot")
+ 	}
+ 
++	// The name is used as a path component.
++	if snapshotName == "" || snapshotName == "." || snapshotName == ".." || strings.Contains(snapshotName, "/") {
++		return Volume{}, fmt.Errorf("Invalid snapshot name %q", snapshotName)
++	}
++
+ 	fullSnapName := GetSnapshotVolumeName(v.name, snapshotName)
+ 	vol := NewVolume(v.driver, v.pool, v.volType, v.contentType, fullSnapName, v.config, v.poolConfig)
+ 

@@ -1,0 +1,357 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:41:45 -0500
+Subject: [PATCH] incusd/project: Apply restricted.networks.access to managed
+ networks of the default project
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit dc30ec1113912569dab4ad0752fd82733f18aabd)
+---
+ cmd/incusd/api_project.go               |  2 +-
+ cmd/incusd/network_allocations.go       |  2 +-
+ cmd/incusd/network_forwards.go          | 10 +++++-----
+ cmd/incusd/network_load_balancers.go    | 12 ++++++------
+ cmd/incusd/network_peers.go             | 10 +++++-----
+ cmd/incusd/networks.go                  | 12 ++++++------
+ internal/server/device/nic_sriov.go     |  3 ++-
+ internal/server/project/permissions.go  |  6 +++---
+ internal/server/project/project.go      | 10 ++++++----
+ internal/server/project/project_test.go | 19 +++++++++++++++++++
+ 10 files changed, 54 insertions(+), 32 deletions(-)
+
+diff --git a/cmd/incusd/api_project.go b/cmd/incusd/api_project.go
+index 806f2fc3dc..332981270e 100644
+--- a/cmd/incusd/api_project.go
++++ b/cmd/incusd/api_project.go
+@@ -873,7 +873,7 @@ func projectChange(ctx context.Context, s *state.State, project *api.Project, re
+ 		}
+ 
+ 		// Prevent networks shared from the default project from conflicting with the project's own networks.
+-		if util.IsTrue(req.Config["restricted"]) && util.IsTrue(req.Config["features.networks"]) && req.Config["restricted.networks.access"] != "" {
++		if project.Name != api.ProjectDefaultName && util.IsTrue(req.Config["restricted"]) && util.IsTrue(req.Config["features.networks"]) && req.Config["restricted.networks.access"] != "" {
+ 			networks, err := tx.GetNetworks(ctx, project.Name)
+ 			if err != nil {
+ 				return err
+diff --git a/cmd/incusd/network_allocations.go b/cmd/incusd/network_allocations.go
+index 7466e1c9e6..b6cea46dec 100644
+--- a/cmd/incusd/network_allocations.go
++++ b/cmd/incusd/network_allocations.go
+@@ -164,7 +164,7 @@ func networkAllocationsGet(d *Daemon, r *http.Request) response.Response {
+ 				continue
+ 			}
+ 
+-			if !project.NetworkAllowed(p.Config, key.NetworkName, true) {
++			if !project.NetworkAllowed(&p, key.NetworkName, true) {
+ 				continue
+ 			}
+ 
+diff --git a/cmd/incusd/network_forwards.go b/cmd/incusd/network_forwards.go
+index 3a66233eb1..1bdbb8eec3 100644
+--- a/cmd/incusd/network_forwards.go
++++ b/cmd/incusd/network_forwards.go
+@@ -182,7 +182,7 @@ func networkForwardsGet(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -356,7 +356,7 @@ func networkForwardsPost(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -439,7 +439,7 @@ func networkForwardDelete(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -544,7 +544,7 @@ func networkForwardGet(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -725,7 +725,7 @@ func networkForwardPut(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+diff --git a/cmd/incusd/network_load_balancers.go b/cmd/incusd/network_load_balancers.go
+index 8bd4006fae..ce3880d488 100644
+--- a/cmd/incusd/network_load_balancers.go
++++ b/cmd/incusd/network_load_balancers.go
+@@ -187,7 +187,7 @@ func networkLoadBalancersGet(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -366,7 +366,7 @@ func networkLoadBalancersPost(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -449,7 +449,7 @@ func networkLoadBalancerDelete(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -554,7 +554,7 @@ func networkLoadBalancerGet(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -720,7 +720,7 @@ func networkLoadBalancerPut(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -887,7 +887,7 @@ func networkLoadBalancerStateGet(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+diff --git a/cmd/incusd/network_peers.go b/cmd/incusd/network_peers.go
+index 38d637f73d..98b979a895 100644
+--- a/cmd/incusd/network_peers.go
++++ b/cmd/incusd/network_peers.go
+@@ -182,7 +182,7 @@ func networkPeersGet(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -364,7 +364,7 @@ func networkPeersPost(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -445,7 +445,7 @@ func networkPeerDelete(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -548,7 +548,7 @@ func networkPeerGet(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -707,7 +707,7 @@ func networkPeerPut(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+diff --git a/cmd/incusd/networks.go b/cmd/incusd/networks.go
+index 52d65d741a..120b7c0ff9 100644
+--- a/cmd/incusd/networks.go
++++ b/cmd/incusd/networks.go
+@@ -444,7 +444,7 @@ func networksPost(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, req.Name, true) {
++	if !project.NetworkAllowed(reqProject, req.Name, true) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusForbidden, "Network not allowed in project"))
+ 	}
+ 
+@@ -1153,7 +1153,7 @@ func canAccessNetwork(s *state.State, r *http.Request, projectName string, reqPr
+ 			continue
+ 		}
+ 
+-		if project.NetworkAllowed(reqProject.Config, networkName, managed) {
++		if project.NetworkAllowed(reqProject, networkName, managed) {
+ 			return true, nil
+ 		}
+ 	}
+@@ -1324,7 +1324,7 @@ func networkDelete(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -1483,7 +1483,7 @@ func networkPost(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -1636,7 +1636,7 @@ func networkPut(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+@@ -1897,7 +1897,7 @@ func networkLeasesGet(d *Daemon, r *http.Request) response.Response {
+ 	}
+ 
+ 	// Check if project allows access to network.
+-	if !project.NetworkAllowed(reqProject.Config, networkName, n.IsManaged()) {
++	if !project.NetworkAllowed(reqProject, networkName, n.IsManaged()) {
+ 		return response.SmartError(api.StatusErrorf(http.StatusNotFound, "Network not found"))
+ 	}
+ 
+diff --git a/internal/server/device/nic_sriov.go b/internal/server/device/nic_sriov.go
+index 58e34110c8..52a08ef3a4 100644
+--- a/internal/server/device/nic_sriov.go
++++ b/internal/server/device/nic_sriov.go
+@@ -433,7 +433,8 @@ func (d *nicSRIOV) findParent() (string, error) {
+ 		network.SRIOVVirtualFunctionMutex.Lock()
+ 		for _, port := range nic.Ports {
+ 			// Skip any port that the project isn't allowed to use.
+-			if !project.NetworkAllowed(d.inst.Project().Config, port.ID, false) {
++			instProject := d.inst.Project()
++			if !project.NetworkAllowed(&instProject, port.ID, false) {
+ 				d.logger.Debug("Skip port not allowed in project", logger.Ctx{"pci": nic.PCIAddress, "port": port.ID})
+ 				continue
+ 			}
+diff --git a/internal/server/project/permissions.go b/internal/server/project/permissions.go
+index 7c8da13411..6e81f12ae2 100644
+--- a/internal/server/project/permissions.go
++++ b/internal/server/project/permissions.go
+@@ -1018,16 +1018,16 @@ func checkRestrictions(project api.Project, instances []api.Instance, profiles [
+ 				// Check if the NIC's parent/network setting is allowed based on the
+ 				// restricted.devices.nic and restricted.networks.access settings.
+ 				if device["network"] != "" {
+-					if !NetworkAllowed(project.Config, device["network"], true) {
++					if !NetworkAllowed(&project, device["network"], true) {
+ 						return errors.New("Network not allowed in project")
+ 					}
+ 				} else if device["parent"] != "" {
+-					if !NetworkAllowed(project.Config, device["parent"], false) {
++					if !NetworkAllowed(&project, device["parent"], false) {
+ 						return errors.New("Network not allowed in project")
+ 					}
+ 				}
+ 
+-				if device["vrf"] != "" && !NetworkAllowed(project.Config, device["vrf"], false) {
++				if device["vrf"] != "" && !NetworkAllowed(&project, device["vrf"], false) {
+ 					return errors.New("VRF not allowed in project")
+ 				}
+ 
+diff --git a/internal/server/project/project.go b/internal/server/project/project.go
+index b4598461e1..4c5ec60f85 100644
+--- a/internal/server/project/project.go
++++ b/internal/server/project/project.go
+@@ -286,8 +286,10 @@ func NetworkZoneAllowed(reqProjectConfig map[string]string, zoneName string) boo
+ 	return false
+ }
+ 
+-// NetworkAllowed returns whether access is allowed to a particular network based on projectConfig.
+-func NetworkAllowed(reqProjectConfig map[string]string, networkName string, isManaged bool) bool {
++// NetworkAllowed returns whether access is allowed to a particular network based on the requested project.
++func NetworkAllowed(reqProject *api.Project, networkName string, isManaged bool) bool {
++	reqProjectConfig := reqProject.Config
++
+ 	// If project is not restricted, then access to network is allowed.
+ 	if util.IsFalseOrEmpty(reqProjectConfig["restricted"]) {
+ 		return true
+@@ -303,8 +305,8 @@ func NetworkAllowed(reqProjectConfig map[string]string, networkName string, isMa
+ 		return false
+ 	}
+ 
+-	// Don't filter managed networks in projects with features.networks enabled (own or shared networks).
+-	if isManaged && util.IsTrue(reqProjectConfig["features.networks"]) {
++	// Don't filter managed networks in non-default projects with features.networks enabled.
++	if isManaged && reqProject.Name != api.ProjectDefaultName && util.IsTrue(reqProjectConfig["features.networks"]) {
+ 		return true
+ 	}
+ 
+diff --git a/internal/server/project/project_test.go b/internal/server/project/project_test.go
+index 9dc4dd5e5e..0a00dcacd1 100644
+--- a/internal/server/project/project_test.go
++++ b/internal/server/project/project_test.go
+@@ -45,3 +45,22 @@ func ExampleStorageVolume() {
+ 	// Output: default_test
+ 	// project_name_test1
+ }
++
++func ExampleNetworkAllowed() {
++	config := map[string]string{
++		"features.networks":          "true",
++		"restricted":                 "true",
++		"restricted.networks.access": "allowed0",
++	}
++
++	// The default project always has features.networks enabled but is still filtered.
++	p := &api.Project{Name: api.ProjectDefaultName, ProjectPut: api.ProjectPut{Config: config}}
++	fmt.Println(project.NetworkAllowed(p, "allowed0", true), project.NetworkAllowed(p, "other0", true))
++
++	// Other projects with features.networks enabled only see their own or shared networks.
++	p = &api.Project{Name: "project_name", ProjectPut: api.ProjectPut{Config: config}}
++	fmt.Println(project.NetworkAllowed(p, "allowed0", true), project.NetworkAllowed(p, "other0", true))
++
++	// Output: true false
++	// true true
++}

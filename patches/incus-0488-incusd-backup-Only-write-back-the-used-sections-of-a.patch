@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:33:17 -0500
+Subject: [PATCH] incusd/backup: Only write back the used sections of an
+ imported backup.yaml
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit ce2cb2386a90b7aade3567c51f54526db94a95e5)
+---
+ internal/server/backup/backup_config_utils.go | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/internal/server/backup/backup_config_utils.go b/internal/server/backup/backup_config_utils.go
+index 4a4fb4aaa4..98c7c85bdf 100644
+--- a/internal/server/backup/backup_config_utils.go
++++ b/internal/server/backup/backup_config_utils.go
+@@ -154,6 +154,18 @@ func UpdateInstanceConfig(c *db.Cluster, b Info, mountPath string) error {
+ 		}
+ 	}
+ 
++	// Only keep the sections used by the import, the rest is generated again once the instance exists.
++	backup = &config.Config{
++		Container: backup.Container,
++		Snapshots: backup.Snapshots,
++		Volume:    backup.Volume,
++	}
++
++	// Empty entries get written back as full records, so only accept the snapshots of the backup.
++	if len(backup.Snapshots) != len(b.Snapshots) {
++		return fmt.Errorf("Snapshot count in backup config (%d) and backup index (%d) are different", len(backup.Snapshots), len(b.Snapshots))
++	}
++
+ 	// Update instance information in the backup.yaml.
+ 	if backup.Container != nil {
+ 		backup.Container.Name = b.Name

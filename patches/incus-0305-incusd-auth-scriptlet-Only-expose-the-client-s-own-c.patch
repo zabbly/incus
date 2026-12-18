@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:36:02 -0500
+Subject: [PATCH] incusd/auth/scriptlet: Only expose the client's own
+ certificate as chain
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 736c53732e655af930e5b9a0393f25fd0168932b)
+---
+ doc/authorization.md                     | 2 +-
+ internal/server/auth/driver_scriptlet.go | 3 ++-
+ 2 files changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/doc/authorization.md b/doc/authorization.md
+index a43d03bf51..02ca6b97fb 100644
+--- a/doc/authorization.md
++++ b/doc/authorization.md
+@@ -108,7 +108,7 @@ To use scriptlet authorization, you can write a scriptlet in the `authorization.
+    - `Protocol`: the authentication protocol
+    - `IsAllProjectsRequest`: whether the request is made on all projects
+    - `ProjectName`: the project name
+-   - `Chain`: the certificate chain as a list of dissected x509 certificates
++   - `Chain`: the client's own certificate as a single-entry list of dissected x509 certificates
+    - `Certificate`: the certificate data stored in the database
+    - `Claims`: the validated OIDC token claims as a dictionary (empty for non-OIDC clients)
+ - `object`, the object on which the user requests authorization
+diff --git a/internal/server/auth/driver_scriptlet.go b/internal/server/auth/driver_scriptlet.go
+index 4fb5e8809d..cd8846f413 100644
+--- a/internal/server/auth/driver_scriptlet.go
++++ b/internal/server/auth/driver_scriptlet.go
+@@ -67,7 +67,8 @@ func (s *Scriptlet) clientCertificates(r *http.Request, details *common.RequestD
+ 		return nil, apiCert
+ 	}
+ 
+-	return r.TLS.PeerCertificates, apiCert
++	// Only the leaf is key-proven, the rest of the presented chain is unverified.
++	return r.TLS.PeerCertificates[:1], apiCert
+ }
+ 
+ // GetPermissionChecker returns a function that can be used to check whether a user has the required entitlement on an authorization object.

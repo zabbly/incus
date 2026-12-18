@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:28:15 -0500
+Subject: [PATCH] incusd/instance/qemu: Limit the connections to an NBD session
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit e367eb7d6668092784e8f38780a602c97615ba62)
+---
+ internal/server/instance/drivers/driver_qemu.go | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 843dded4d0..9b1578680e 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -13450,6 +13450,9 @@ func (d *qemu) ConnectNBD(diskName string, volSize int64, writable bool) (net.Co
+ 	return nbdConn, cleanup, nil
+ }
+ 
++// nbdSessionMaxConnections bounds an NBD session (QEMU buffers up to 512MiB of reads per connection).
++const nbdSessionMaxConnections = 16
++
+ // nbdSession tracks a running NBD session and its active connections.
+ type nbdSession struct {
+ 	connections int
+@@ -13505,6 +13508,11 @@ func (d *qemu) ConnectNBDAllDisks(reuse bool) (net.Conn, func(), error) {
+ 			return nil, nil, api.StatusErrorf(http.StatusBadRequest, "No NBD session is currently active")
+ 		}
+ 
++		if session.connections >= nbdSessionMaxConnections {
++			nbdSessionsMu.Unlock()
++			return nil, nil, api.StatusErrorf(http.StatusConflict, "Too many connections to the NBD session")
++		}
++
+ 		conn, err := net.Dial("unix", d.nbdPath())
+ 		if err != nil {
+ 			nbdSessionsMu.Unlock()
+@@ -13590,7 +13598,8 @@ func (d *qemu) ConnectNBDAllDisks(reuse bool) (net.Conn, func(), error) {
+ 		}
+ 	}
+ 
+-	nbdConn, err := monitor.NBDServerStart(d.nbdPath(), 0)
++	// Have QEMU enforce the connection limit too.
++	nbdConn, err := monitor.NBDServerStart(d.nbdPath(), nbdSessionMaxConnections)
+ 	if err != nil {
+ 		return nil, nil, fmt.Errorf("Failed starting NBD server: %w", err)
+ 	}

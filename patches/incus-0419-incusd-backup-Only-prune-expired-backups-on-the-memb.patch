@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:47:01 -0500
+Subject: [PATCH] incusd/backup: Only prune expired backups on the member
+ holding them
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Also truncate any leftover file when storing a new backup.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 523660f50458fcbb774199cbb53f20178c12ffd6)
+---
+ cmd/incusd/backup.go | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/cmd/incusd/backup.go b/cmd/incusd/backup.go
+index a9d89708d4..9ea5191868 100644
+--- a/cmd/incusd/backup.go
++++ b/cmd/incusd/backup.go
+@@ -186,7 +186,7 @@ func backupCreate(s *state.State, args db.InstanceBackup, sourceInst instance.In
+ 		target := internalUtil.VarPath("backups", "instances", project.Instance(sourceInst.Project().Name, b.Name()))
+ 
+ 		l.Debug("Opening backup tarball for writing", logger.Ctx{"path": target})
+-		tarFileWriter, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY, 0o600)
++		tarFileWriter, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+ 		if err != nil {
+ 			return fmt.Errorf("Error opening backup tarball for writing %q: %w", target, err)
+ 		}
+@@ -447,6 +447,11 @@ func pruneExpiredInstanceBackups(ctx context.Context, s *state.State) error {
+ 			return fmt.Errorf("Error loading instance for deleting backup %q: %w", b.Name, err)
+ 		}
+ 
++		// Ignore instances on other members as the backup file is on theirs.
++		if s.ServerClustered && inst.Location() != s.ServerName {
++			continue
++		}
++
+ 		instBackup := backup.NewInstanceBackup(s, inst, b.ID, b.Name, b.CreationDate, b.ExpiryDate, b.InstanceOnly, b.RootOnly, b.OptimizedStorage)
+ 		err = instBackup.Delete()
+ 		if err != nil {
+@@ -556,7 +561,7 @@ func volumeBackupCreate(s *state.State, args db.StoragePoolVolumeBackup, project
+ 		target := internalUtil.VarPath("backups", "custom", pool.Name(), project.StorageVolume(projectName, backupRow.Name))
+ 
+ 		l.Debug("Opening backup file for writing", logger.Ctx{"path": target})
+-		fileWriter, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY, 0o600)
++		fileWriter, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+ 		if err != nil {
+ 			return fmt.Errorf("Error opening backup file for writing %q: %w", target, err)
+ 		}
+@@ -826,7 +831,7 @@ func bucketBackupCreate(s *state.State, args db.StoragePoolBucketBackup, project
+ 		target := internalUtil.VarPath("backups", "buckets", pool.Name(), project.StorageBucket(projectName, backupRow.Name))
+ 
+ 		l.Debug("Opening backup tarball for writing", logger.Ctx{"path": target})
+-		tarFileWriter, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY, 0o600)
++		tarFileWriter, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+ 		if err != nil {
+ 			return fmt.Errorf("Error opening backup tarball for writing %q: %w", target, err)
+ 		}
+@@ -965,6 +970,11 @@ func pruneExpiredStorageBucketBackups(ctx context.Context, s *state.State) error
+ 				continue
+ 			}
+ 
++			// Ignore buckets on other members, but include remote pools (no location).
++			if s.ServerClustered && bucket.Location != "" && bucket.Location != s.ServerName {
++				continue
++			}
++
+ 			bucketBackup := backup.NewBucketBackup(s, bucket.Project, bucket.PoolName, bucket.Name, b.ID, b.Name, b.CreationDate, b.ExpiryDate)
+ 
+ 			bucketBackups = append(bucketBackups, bucketBackup)

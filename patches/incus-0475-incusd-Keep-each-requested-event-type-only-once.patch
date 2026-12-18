@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:23:38 -0500
+Subject: [PATCH] incusd: Keep each requested event type only once
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 97431c5ca4d5cd3901df9b20b6c923ff2ef8de96)
+---
+ cmd/incusd/dev_incus.go | 12 +++++++++++-
+ cmd/incusd/events.go    |  9 ++++++++-
+ 2 files changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/cmd/incusd/dev_incus.go b/cmd/incusd/dev_incus.go
+index 1496de1799..05d0a63690 100644
+--- a/cmd/incusd/dev_incus.go
++++ b/cmd/incusd/dev_incus.go
+@@ -9,6 +9,7 @@ import (
+ 	"net/http"
+ 	"os"
+ 	"regexp"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+@@ -180,7 +181,16 @@ var devIncusEventsGet = devIncusHandler{"/1.0/events", func(d *Daemon, c instanc
+ 		resp = response.DevIncusResponse(http.StatusOK, "", "raw", c.Type() == instancetype.VM)
+ 	}
+ 
+-	listener, err := d.State().DevIncusEvents.AddListener(c.ID(), listenerConnection, strings.Split(typeStr, ","))
++	// Only keep the known event types (each of them once).
++	requestedTypes := strings.Split(typeStr, ",")
++	types := []string{}
++	for _, entry := range []string{"config", "device"} {
++		if slices.Contains(requestedTypes, entry) {
++			types = append(types, entry)
++		}
++	}
++
++	listener, err := d.State().DevIncusEvents.AddListener(c.ID(), listenerConnection, types)
+ 	if err != nil {
+ 		return response.DevIncusErrorResponse(api.StatusErrorf(http.StatusInternalServerError, "internal server error"), c.Type() == instancetype.VM)
+ 	}
+diff --git a/cmd/incusd/events.go b/cmd/incusd/events.go
+index 22ffd038a2..d90d414ab3 100644
+--- a/cmd/incusd/events.go
++++ b/cmd/incusd/events.go
+@@ -96,13 +96,20 @@ func eventsSocket(s *state.State, r *http.Request, w http.ResponseWriter) error
+ 		}
+ 	}
+ 
+-	// Validate event types.
++	// Validate event types (keeping each of them once).
++	uniqueTypes := make([]string, 0, len(eventTypes))
+ 	for _, entry := range types {
+ 		if !slices.Contains(eventTypes, entry) {
+ 			return api.StatusErrorf(http.StatusBadRequest, "%q isn't a supported event type", entry)
+ 		}
++
++		if !slices.Contains(uniqueTypes, entry) {
++			uniqueTypes = append(uniqueTypes, entry)
++		}
+ 	}
+ 
++	types = uniqueTypes
++
+ 	if !canViewPrivilegedEvents {
+ 		for _, entry := range types {
+ 			if slices.Contains(privilegedEventTypes, entry) {

@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:26:01 -0500
+Subject: [PATCH] incusd/instance/drivers: Diff the expanded config in linear
+ time
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit f42483708bd009bd20edd32a9255b25778061a38)
+---
+ internal/server/instance/drivers/driver_lxc.go  | 16 +++++++++-------
+ internal/server/instance/drivers/driver_qemu.go | 16 +++++++++-------
+ 2 files changed, 18 insertions(+), 14 deletions(-)
+
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 3f01f8110d..0a4c9244e3 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -5314,17 +5314,19 @@ func (d *lxc) Update(args db.InstanceArgs, userRequested bool) error {
+ 	changedConfig := []string{}
+ 	for key := range oldExpandedConfig {
+ 		if oldExpandedConfig[key] != d.expandedConfig[key] {
+-			if !slices.Contains(changedConfig, key) {
+-				changedConfig = append(changedConfig, key)
+-			}
++			changedConfig = append(changedConfig, key)
+ 		}
+ 	}
+ 
+ 	for key := range d.expandedConfig {
+-		if oldExpandedConfig[key] != d.expandedConfig[key] {
+-			if !slices.Contains(changedConfig, key) {
+-				changedConfig = append(changedConfig, key)
+-			}
++		// Keys present in the old config were handled above.
++		_, ok := oldExpandedConfig[key]
++		if ok {
++			continue
++		}
++
++		if d.expandedConfig[key] != "" {
++			changedConfig = append(changedConfig, key)
+ 		}
+ 	}
+ 
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 7328431fd2..9125d9dadb 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -7753,17 +7753,19 @@ func (d *qemu) Update(args db.InstanceArgs, userRequested bool) error {
+ 	changedConfig := []string{}
+ 	for key := range oldExpandedConfig {
+ 		if oldExpandedConfig[key] != d.expandedConfig[key] {
+-			if !slices.Contains(changedConfig, key) {
+-				changedConfig = append(changedConfig, key)
+-			}
++			changedConfig = append(changedConfig, key)
+ 		}
+ 	}
+ 
+ 	for key := range d.expandedConfig {
+-		if oldExpandedConfig[key] != d.expandedConfig[key] {
+-			if !slices.Contains(changedConfig, key) {
+-				changedConfig = append(changedConfig, key)
+-			}
++		// Keys present in the old config were handled above.
++		_, ok := oldExpandedConfig[key]
++		if ok {
++			continue
++		}
++
++		if d.expandedConfig[key] != "" {
++			changedConfig = append(changedConfig, key)
+ 		}
+ 	}
+ 

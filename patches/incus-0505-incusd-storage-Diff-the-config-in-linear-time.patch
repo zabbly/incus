@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:26:01 -0500
+Subject: [PATCH] incusd/storage: Diff the config in linear time
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 046b3599b8cfbb563372e7062685be6554924fba)
+---
+ internal/server/storage/utils.go | 16 +++++++++-------
+ 1 file changed, 9 insertions(+), 7 deletions(-)
+
+diff --git a/internal/server/storage/utils.go b/internal/server/storage/utils.go
+index 7f58043660..b64bfd2b4a 100644
+--- a/internal/server/storage/utils.go
++++ b/internal/server/storage/utils.go
+@@ -57,21 +57,23 @@ func ConfigDiff(oldConfig map[string]string, newConfig map[string]string) ([]str
+ 				userOnly = false
+ 			}
+ 
+-			if !slices.Contains(changedConfig, key) {
+-				changedConfig = append(changedConfig, key)
+-			}
++			changedConfig = append(changedConfig, key)
+ 		}
+ 	}
+ 
+ 	for key := range newConfig {
+-		if oldConfig[key] != newConfig[key] {
++		// Keys present in the old config were handled above.
++		_, ok := oldConfig[key]
++		if ok {
++			continue
++		}
++
++		if newConfig[key] != "" {
+ 			if !strings.HasPrefix(key, "user.") {
+ 				userOnly = false
+ 			}
+ 
+-			if !slices.Contains(changedConfig, key) {
+-				changedConfig = append(changedConfig, key)
+-			}
++			changedConfig = append(changedConfig, key)
+ 		}
+ 	}
+ 

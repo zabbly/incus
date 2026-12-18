@@ -1,0 +1,317 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Wed, 2 Dec 2026 11:49:34 -0500
+Subject: [PATCH] incusd/device: Limit routed and ipvlan NIC address lists in
+ restricted projects
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 9089a7b6d19cff3c1916fde1b074bdec4cb9a2fd)
+---
+ doc/config_options.txt                        |  8 +++++
+ .../server/device/device_utils_network.go     | 29 +++++++++++++++++++
+ internal/server/device/nic_ipvlan.go          | 12 +++++++-
+ internal/server/device/nic_routed.go          | 26 +++++++++++++++++
+ internal/server/metadata/configuration.json   | 16 +++++-----
+ 5 files changed, 82 insertions(+), 9 deletions(-)
+
+diff --git a/doc/config_options.txt b/doc/config_options.txt
+index 07978ae0c3..e54a7ab19a 100644
+--- a/doc/config_options.txt
++++ b/doc/config_options.txt
+@@ -904,6 +904,7 @@ With VMs, this option supports mounting file system disk devices and paths withi
+ ```{config:option} ipv4.address devices-nic_ipvlan
+ :shortdesc: "Comma-delimited list of IPv4 static addresses to add to the instance (in l2 mode, these can be specified as CIDR values or singular addresses using a subnet of /24)"
+ :type: "string"
++In restricted projects, at most 256 addresses can be set.
+ 
+ ```
+ 
+@@ -924,6 +925,7 @@ The `local` routing table (255) cannot be used.
+ ```{config:option} ipv6.address devices-nic_ipvlan
+ :shortdesc: "Comma-delimited list of IPv6 static addresses to add to the instance (in `l2` mode, these can be specified as CIDR values or singular addresses using a subnet of /64)"
+ :type: "string"
++In restricted projects, at most 256 addresses can be set.
+ 
+ ```
+ 
+@@ -1616,6 +1618,7 @@ This can't differ from the network's default action when the network has ACLs of
+ ```{config:option} ipv4.address devices-nic_routed
+ :shortdesc: "Comma-delimited list of IPv4 static addresses to add to the instance"
+ :type: "string"
++In restricted projects, at most 256 addresses can be set.
+ 
+ ```
+ 
+@@ -1646,6 +1649,7 @@ The custom policy routing table ID to add IPv4 static routes to (in addition to
+ :type: "string"
+ When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.
+ The `local` routing table (255) cannot be used.
++In restricted projects, at most 16 tables can be set.
+ 
+ ```
+ 
+@@ -1659,12 +1663,14 @@ The `local` routing table (255) cannot be used.
+ ```{config:option} ipv4.routes devices-nic_routed
+ :shortdesc: "Comma-delimited list of IPv4 static routes to add on host to NIC (without L2 ARP/NDP proxy)"
+ :type: "string"
++In restricted projects, at most 256 routes can be set.
+ 
+ ```
+ 
+ ```{config:option} ipv6.address devices-nic_routed
+ :shortdesc: "Comma-delimited list of IPv6 static addresses to add to the instance"
+ :type: "string"
++In restricted projects, at most 256 addresses can be set.
+ 
+ ```
+ 
+@@ -1695,6 +1701,7 @@ The custom policy routing table ID to add IPv6 static routes to (in addition to
+ :type: "string"
+ When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.
+ The `local` routing table (255) cannot be used.
++In restricted projects, at most 16 tables can be set.
+ 
+ ```
+ 
+@@ -1708,6 +1715,7 @@ The `local` routing table (255) cannot be used.
+ ```{config:option} ipv6.routes devices-nic_routed
+ :shortdesc: "Comma-delimited list of IPv6 static routes to add on host to NIC (without L2 ARP/NDP proxy)"
+ :type: "string"
++In restricted projects, at most 256 routes can be set.
+ 
+ ```
+ 
+diff --git a/internal/server/device/device_utils_network.go b/internal/server/device/device_utils_network.go
+index 352a08f452..c25fccde49 100644
+--- a/internal/server/device/device_utils_network.go
++++ b/internal/server/device/device_utils_network.go
+@@ -734,6 +734,35 @@ func nicParseLimits(config deviceConfig.Device) (*nicLimits, error) {
+ 	return limits, nil
+ }
+ 
++// Most entries the list options of routed and ipvlan NICs can have in restricted projects.
++const (
++	nicRestrictedMaxAddresses  = 256
++	nicRestrictedMaxRoutes     = 256
++	nicRestrictedMaxHostTables = 16
++)
++
++// nicValidateListLimits caps the entries of comma-delimited options for instances of restricted projects.
++func nicValidateListLimits(instConf instance.ConfigReader, config deviceConfig.Device, limit int, keys ...string) error {
++	if !util.IsTrue(instConf.Project().Config["restricted"]) {
++		return nil
++	}
++
++	for _, key := range keys {
++		count := 0
++		for entry := range strings.SplitSeq(config[key], ",") {
++			if strings.TrimSpace(entry) != "" {
++				count++
++			}
++		}
++
++		if count > limit {
++			return fmt.Errorf("Too many entries in %q (%d, restricted projects are limited to %d)", key, count, limit)
++		}
++	}
++
++	return nil
++}
++
+ // nicValidateBurstLimits checks that the burst limits of a device are consistent with its sustained limits.
+ func nicValidateBurstLimits(config deviceConfig.Device, burstRate bool) error {
+ 	limits, err := nicParseLimits(config)
+diff --git a/internal/server/device/nic_ipvlan.go b/internal/server/device/nic_ipvlan.go
+index 0f6cf7c5fa..9e5252a41b 100644
+--- a/internal/server/device/nic_ipvlan.go
++++ b/internal/server/device/nic_ipvlan.go
+@@ -128,6 +128,8 @@ func (d *nicIPVLAN) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 	// gendoc:generate(entity=devices, group=nic_ipvlan, key=ipv4.address)
+ 	//
++	// In restricted projects, at most 256 addresses can be set.
++	//
+ 	// ---
+ 	//  type: string
+ 	//  shortdesc: Comma-delimited list of IPv4 static addresses to add to the instance (in l2 mode, these can be specified as CIDR values or singular addresses using a subnet of /24)
+@@ -163,6 +165,8 @@ func (d *nicIPVLAN) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 	// gendoc:generate(entity=devices, group=nic_ipvlan, key=ipv6.address)
+ 	//
++	// In restricted projects, at most 256 addresses can be set.
++	//
+ 	// ---
+ 	//  type: string
+ 	//  shortdesc: Comma-delimited list of IPv6 static addresses to add to the instance (in `l2` mode, these can be specified as CIDR values or singular addresses using a subnet of /64)
+@@ -220,7 +224,13 @@ func (d *nicIPVLAN) validateConfig(instConf instance.ConfigReader, partialValida
+ 		rules["ipv6.gateway"] = validate.Optional(validate.IsNetworkAddressV6)
+ 	}
+ 
+-	err := d.config.Validate(rules)
++	// Bound the per-entry work done at validation and start for restricted projects.
++	err := nicValidateListLimits(instConf, d.config, nicRestrictedMaxAddresses, "ipv4.address", "ipv6.address")
++	if err != nil {
++		return err
++	}
++
++	err = d.config.Validate(rules)
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/internal/server/device/nic_routed.go b/internal/server/device/nic_routed.go
+index 20f64a270a..f145ecb5a6 100644
+--- a/internal/server/device/nic_routed.go
++++ b/internal/server/device/nic_routed.go
+@@ -223,6 +223,8 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 		// gendoc:generate(entity=devices, group=nic_routed, key=ipv4.routes)
+ 		//
++		// In restricted projects, at most 256 routes can be set.
++		//
+ 		// ---
+ 		//  type: string
+ 		//  shortdesc: Comma-delimited list of IPv4 static routes to add on host to NIC (without L2 ARP/NDP proxy)
+@@ -230,6 +232,8 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 		// gendoc:generate(entity=devices, group=nic_routed, key=ipv6.routes)
+ 		//
++		// In restricted projects, at most 256 routes can be set.
++		//
+ 		// ---
+ 		//  type: string
+ 		//  shortdesc: Comma-delimited list of IPv6 static routes to add on host to NIC (without L2 ARP/NDP proxy)
+@@ -273,6 +277,7 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 		//
+ 		// When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.
+ 		// The `local` routing table (255) cannot be used.
++		// In restricted projects, at most 16 tables can be set.
+ 		//
+ 		// ---
+ 		//  type: string
+@@ -284,6 +289,7 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 		//
+ 		// When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.
+ 		// The `local` routing table (255) cannot be used.
++		// In restricted projects, at most 16 tables can be set.
+ 		//
+ 		// ---
+ 		//  type: string
+@@ -337,6 +343,8 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 	// gendoc:generate(entity=devices, group=nic_routed, key=ipv4.address)
+ 	//
++	// In restricted projects, at most 256 addresses can be set.
++	//
+ 	// ---
+ 	//  type: string
+ 	//  shortdesc: Comma-delimited list of IPv4 static addresses to add to the instance
+@@ -344,6 +352,8 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 
+ 	// gendoc:generate(entity=devices, group=nic_routed, key=ipv6.address)
+ 	//
++	// In restricted projects, at most 256 addresses can be set.
++	//
+ 	// ---
+ 	//  type: string
+ 	//  shortdesc: Comma-delimited list of IPv6 static addresses to add to the instance
+@@ -370,6 +380,22 @@ func (d *nicRouted) validateConfig(instConf instance.ConfigReader, partialValida
+ 	rules["gvrp"] = validate.Optional(validate.IsBool)
+ 	rules["vrf"] = validate.Optional(validate.IsAny)
+ 
++	// Bound the per-entry work done at validation and start for restricted projects.
++	err = nicValidateListLimits(instConf, d.config, nicRestrictedMaxAddresses, "ipv4.address", "ipv6.address")
++	if err != nil {
++		return err
++	}
++
++	err = nicValidateListLimits(instConf, d.config, nicRestrictedMaxRoutes, "ipv4.routes", "ipv6.routes")
++	if err != nil {
++		return err
++	}
++
++	err = nicValidateListLimits(instConf, d.config, nicRestrictedMaxHostTables, "ipv4.host_tables", "ipv6.host_tables")
++	if err != nil {
++		return err
++	}
++
+ 	err = d.config.Validate(rules)
+ 	if err != nil {
+ 		return err
+diff --git a/internal/server/metadata/configuration.json b/internal/server/metadata/configuration.json
+index d091188f96..b137ace9c4 100644
+--- a/internal/server/metadata/configuration.json
++++ b/internal/server/metadata/configuration.json
+@@ -998,7 +998,7 @@
+ 					},
+ 					{
+ 						"ipv4.address": {
+-							"longdesc": "",
++							"longdesc": "In restricted projects, at most 256 addresses can be set.\n",
+ 							"shortdesc": "Comma-delimited list of IPv4 static addresses to add to the instance (in l2 mode, these can be specified as CIDR values or singular addresses using a subnet of /24)",
+ 							"type": "string"
+ 						}
+@@ -1020,7 +1020,7 @@
+ 					},
+ 					{
+ 						"ipv6.address": {
+-							"longdesc": "",
++							"longdesc": "In restricted projects, at most 256 addresses can be set.\n",
+ 							"shortdesc": "Comma-delimited list of IPv6 static addresses to add to the instance (in `l2` mode, these can be specified as CIDR values or singular addresses using a subnet of /64)",
+ 							"type": "string"
+ 						}
+@@ -1815,7 +1815,7 @@
+ 					},
+ 					{
+ 						"ipv4.address": {
+-							"longdesc": "",
++							"longdesc": "In restricted projects, at most 256 addresses can be set.\n",
+ 							"shortdesc": "Comma-delimited list of IPv4 static addresses to add to the instance",
+ 							"type": "string"
+ 						}
+@@ -1846,7 +1846,7 @@
+ 					{
+ 						"ipv4.host_tables": {
+ 							"default": "254",
+-							"longdesc": "When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.\nThe `local` routing table (255) cannot be used.\n",
++							"longdesc": "When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.\nThe `local` routing table (255) cannot be used.\nIn restricted projects, at most 16 tables can be set.\n",
+ 							"shortdesc": "Comma-delimited list of routing tables IDs to add IPv4 static routes to",
+ 							"type": "string"
+ 						}
+@@ -1861,14 +1861,14 @@
+ 					},
+ 					{
+ 						"ipv4.routes": {
+-							"longdesc": "",
++							"longdesc": "In restricted projects, at most 256 routes can be set.\n",
+ 							"shortdesc": "Comma-delimited list of IPv4 static routes to add on host to NIC (without L2 ARP/NDP proxy)",
+ 							"type": "string"
+ 						}
+ 					},
+ 					{
+ 						"ipv6.address": {
+-							"longdesc": "",
++							"longdesc": "In restricted projects, at most 256 addresses can be set.\n",
+ 							"shortdesc": "Comma-delimited list of IPv6 static addresses to add to the instance",
+ 							"type": "string"
+ 						}
+@@ -1899,7 +1899,7 @@
+ 					{
+ 						"ipv6.host_tables": {
+ 							"default": "254",
+-							"longdesc": "When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.\nThe `local` routing table (255) cannot be used.\n",
++							"longdesc": "When `vrf` is set, the routes are always added to the routing table of the VRF and by default to no other table.\nThe `local` routing table (255) cannot be used.\nIn restricted projects, at most 16 tables can be set.\n",
+ 							"shortdesc": "Comma-delimited list of routing tables IDs to add IPv6 static routes to",
+ 							"type": "string"
+ 						}
+@@ -1914,7 +1914,7 @@
+ 					},
+ 					{
+ 						"ipv6.routes": {
+-							"longdesc": "",
++							"longdesc": "In restricted projects, at most 256 routes can be set.\n",
+ 							"shortdesc": "Comma-delimited list of IPv6 static routes to add on host to NIC (without L2 ARP/NDP proxy)",
+ 							"type": "string"
+ 						}

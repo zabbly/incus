@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:23:07 -0500
+Subject: [PATCH] incusd/instance/qemu: Refuse an empty CPU pin set
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 231492f04d5ec45da05b35bf2e2294c7ceec6a84)
+---
+ internal/server/instance/drivers/driver_qemu_machine.go | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/internal/server/instance/drivers/driver_qemu_machine.go b/internal/server/instance/drivers/driver_qemu_machine.go
+index 85091013bd..a7e6fe149f 100644
+--- a/internal/server/instance/drivers/driver_qemu_machine.go
++++ b/internal/server/instance/drivers/driver_qemu_machine.go
+@@ -85,6 +85,11 @@ func (d *qemu) cpuTopology() (*qemuCPUTopology, error) {
+ 		return nil, err
+ 	}
+ 
++	// A reversed range doesn't select any CPU.
++	if len(pins) == 0 {
++		return nil, fmt.Errorf("No CPUs requested: %s", limit)
++	}
++
+ 	// Match tracking.
+ 	vcpus := map[uint64]uint64{}
+ 	sockets := map[uint64][]string{}

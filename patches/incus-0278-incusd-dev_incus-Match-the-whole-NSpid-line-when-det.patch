@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:25:02 -0500
+Subject: [PATCH] incusd/dev_incus: Match the whole NSpid line when detecting
+ the LXC monitor
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit bcd6512cefcd7b4d850311f96c2a71f22ecd71d9)
+---
+ cmd/incusd/dev_incus.go      | 16 +++++++++++++++-
+ cmd/incusd/dev_incus_test.go | 17 +++++++++++++++++
+ 2 files changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/cmd/incusd/dev_incus.go b/cmd/incusd/dev_incus.go
+index dfa8ff53e6..1496de1799 100644
+--- a/cmd/incusd/dev_incus.go
++++ b/cmd/incusd/dev_incus.go
+@@ -499,6 +499,20 @@ func readCmdline(pid int32) ([]byte, error) {
+ 	return io.ReadAll(io.LimitReader(f, 16*1024))
+ }
+ 
++// statusInOwnPIDNamespace checks whether a /proc/<pid>/status content is that of a process in our own PID namespace.
++func statusInOwnPIDNamespace(status string, pid int32) bool {
++	expected := fmt.Sprintf("NSpid:\t%d", pid)
++
++	// Match the whole line, the process controls its Name line.
++	for line := range strings.SplitSeq(status, "\n") {
++		if line == expected {
++			return true
++		}
++	}
++
++	return false
++}
++
+ func findContainerForPid(pid int32, s *state.State) (instance.Container, error) {
+ 	/*
+ 	 * Try and figure out which container a pid is in. There is probably a
+@@ -530,7 +544,7 @@ func findContainerForPid(pid int32, s *state.State) (instance.Container, error)
+ 			return nil, err
+ 		}
+ 
+-		if strings.HasPrefix(string(cmdline), "[lxc monitor]") && strings.Contains(string(status), fmt.Sprintf("NSpid:	%d\n", pid)) {
++		if strings.HasPrefix(string(cmdline), "[lxc monitor]") && statusInOwnPIDNamespace(string(status), pid) {
+ 			// container names can't have spaces
+ 			parts := strings.Split(string(cmdline), " ")
+ 			name := strings.TrimSuffix(parts[len(parts)-1], "\x00")
+diff --git a/cmd/incusd/dev_incus_test.go b/cmd/incusd/dev_incus_test.go
+index c4ef92bf00..8222962755 100644
+--- a/cmd/incusd/dev_incus_test.go
++++ b/cmd/incusd/dev_incus_test.go
+@@ -173,3 +173,20 @@ func TestHttpRequest(t *testing.T) {
+ 		t.Fatal("resp error not expected: ", string(resp))
+ 	}
+ }
++
++func TestStatusInOwnPIDNamespace(t *testing.T) {
++	// The LXC monitor, running in our own PID namespace.
++	if !statusInOwnPIDNamespace("Name:\tincusd\nPid:\t1234\nNStgid:\t1234\nNSpid:\t1234\nNSpgid:\t1234\n", 1234) {
++		t.Error("Process in our PID namespace not detected")
++	}
++
++	// A process in a container.
++	if statusInOwnPIDNamespace("Name:\tsh\nPid:\t1234\nNStgid:\t1234\t7\nNSpid:\t1234\t7\nNSpgid:\t1234\t7\n", 1234) {
++		t.Error("Container process detected as being in our PID namespace")
++	}
++
++	// A process in a container named after the expected NSpid line.
++	if statusInOwnPIDNamespace("Name:\tNSpid:\t1234\nPid:\t1234\nNStgid:\t1234\t7\nNSpid:\t1234\t7\nNSpgid:\t1234\t7\n", 1234) {
++		t.Error("Process name detected as the NSpid line")
++	}
++}

@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:53:30 -0500
+Subject: [PATCH] incusd/device/tpm: Use the default mode for container TPM
+ nodes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 6e414625a20c9d1338ee133924da166643d3132f)
+---
+ internal/server/device/tpm.go | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/internal/server/device/tpm.go b/internal/server/device/tpm.go
+index 0206733cb2..9fc7275f13 100644
+--- a/internal/server/device/tpm.go
++++ b/internal/server/device/tpm.go
+@@ -355,12 +355,13 @@ func (d *tpm) startContainer() (*deviceConfig.RunConfig, error) {
+ 
+ 	runConf := deviceConfig.RunConfig{}
+ 
+-	err = unixDeviceSetupCharNum(d.state, d.inst.DevicesPath(), "unix", d.name, d.config, major, minor, d.config["path"], false, &runConf)
++	// The paths are inside the instance, so don't take the mode from the same path on the host.
++	err = unixDeviceSetupCharNum(d.state, d.inst.DevicesPath(), "unix", d.name, d.config, major, minor, d.config["path"], true, &runConf)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("Failed to setup unix device: %w", err)
+ 	}
+ 
+-	err = unixDeviceSetupCharNum(d.state, d.inst.DevicesPath(), "unix", d.name, d.config, majorRM, minorRM, d.config["pathrm"], false, &runConf)
++	err = unixDeviceSetupCharNum(d.state, d.inst.DevicesPath(), "unix", d.name, d.config, majorRM, minorRM, d.config["pathrm"], true, &runConf)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("Failed to setup unix device: %w", err)
+ 	}

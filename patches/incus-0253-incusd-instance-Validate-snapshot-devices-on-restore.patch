@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:35:36 -0500
+Subject: [PATCH] incusd/instance: Validate snapshot devices on restore
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit fc012112252c6f0e23fe204ed7684955143d7e9a)
+---
+ cmd/incusd/instance_put.go | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/cmd/incusd/instance_put.go b/cmd/incusd/instance_put.go
+index d620dbc387..fe57b8a2c0 100644
+--- a/cmd/incusd/instance_put.go
++++ b/cmd/incusd/instance_put.go
+@@ -276,6 +276,14 @@ func instanceSnapRestore(s *state.State, projectName string, name string, snap s
+ 		return err
+ 	}
+ 
++	// Snapshot devices aren't validated on creation, so validate them before applying them to the instance.
++	if !diskOnly {
++		err = instance.ValidDevices(s, inst.Project(), inst.Type(), source.LocalDevices(), nil)
++		if err != nil {
++			return fmt.Errorf("Invalid devices: %w", err)
++		}
++	}
++
+ 	// Generate a new `volatile.uuid.generation` to differentiate this instance restored from a snapshot from the original instance.
+ 	source.LocalConfig()["volatile.uuid.generation"] = uuid.New().String()
+ 

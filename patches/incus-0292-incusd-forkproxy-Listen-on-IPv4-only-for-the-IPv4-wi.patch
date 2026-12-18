@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:42:21 -0500
+Subject: [PATCH] incusd/forkproxy: Listen on IPv4 only for the IPv4 wildcard
+ address
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit d37b8f90397022ca11af4123d0bc6896fc1671d0)
+---
+ cmd/incusd/main_forkproxy.go      | 23 +++++++++++++++++++++--
+ cmd/incusd/main_forkproxy_test.go | 28 ++++++++++++++++++++++++++++
+ 2 files changed, 49 insertions(+), 2 deletions(-)
+
+diff --git a/cmd/incusd/main_forkproxy.go b/cmd/incusd/main_forkproxy.go
+index ff22ed5623..25fbc4b687 100644
+--- a/cmd/incusd/main_forkproxy.go
++++ b/cmd/incusd/main_forkproxy.go
+@@ -1264,12 +1264,31 @@ func tryListenUDP(protocol string, addr string) (*os.File, error) {
+ 	return file, err
+ }
+ 
++// listenNetwork returns the IPv4-only network for the IPv4 wildcard address, as Go listens on IPv6 too otherwise.
++func listenNetwork(protocol string, addr string) string {
++	if protocol != "tcp" && protocol != "udp" {
++		return protocol
++	}
++
++	host, _, err := net.SplitHostPort(addr)
++	if err != nil {
++		return protocol
++	}
++
++	ip := net.ParseIP(host)
++	if ip == nil || ip.To4() == nil || !ip.IsUnspecified() {
++		return protocol
++	}
++
++	return protocol + "4"
++}
++
+ func getListenerFile(protocol string, addr string) (*os.File, error) {
+ 	if protocol == "udp" {
+-		return tryListenUDP("udp", addr)
++		return tryListenUDP(listenNetwork(protocol, addr), addr)
+ 	}
+ 
+-	listener, err := tryListen(protocol, addr)
++	listener, err := tryListen(listenNetwork(protocol, addr), addr)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("Failed to listen on %s: %w", addr, err)
+ 	}
+diff --git a/cmd/incusd/main_forkproxy_test.go b/cmd/incusd/main_forkproxy_test.go
+index 11c65f01fe..3b30fb0568 100644
+--- a/cmd/incusd/main_forkproxy_test.go
++++ b/cmd/incusd/main_forkproxy_test.go
+@@ -5,6 +5,7 @@ import (
+ 	"testing"
+ 
+ 	"github.com/stretchr/testify/require"
++	"golang.org/x/sys/unix"
+ 
+ 	deviceConfig "github.com/lxc/incus/v7/internal/server/device/config"
+ 	"github.com/lxc/incus/v7/internal/server/network"
+@@ -190,3 +191,30 @@ func TestParseAddr(t *testing.T) {
+ 		require.Equal(t, tt.expected, addr)
+ 	}
+ }
++
++// The IPv4 wildcard address must not end up listening on IPv6 too.
++func TestGetListenerFileFamily(t *testing.T) {
++	tests := []struct {
++		protocol string
++		addr     string
++		family   int
++	}{
++		{"tcp", "0.0.0.0:0", unix.AF_INET},
++		{"tcp", "[::ffff:0.0.0.0]:0", unix.AF_INET},
++		{"tcp", "127.0.0.1:0", unix.AF_INET},
++		{"tcp", "[::]:0", unix.AF_INET6},
++		{"udp", "0.0.0.0:0", unix.AF_INET},
++		{"udp", "[::]:0", unix.AF_INET6},
++	}
++
++	for _, tt := range tests {
++		file, err := getListenerFile(tt.protocol, tt.addr)
++		require.NoError(t, err)
++
++		family, err := unix.GetsockoptInt(int(file.Fd()), unix.SOL_SOCKET, unix.SO_DOMAIN)
++		require.NoError(t, err)
++		require.NoError(t, file.Close())
++
++		require.Equal(t, tt.family, family, "%s:%s", tt.protocol, tt.addr)
++	}
++}

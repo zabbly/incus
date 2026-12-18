@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:26:15 -0500
+Subject: [PATCH] incusd/operations: Re-check the requestor of operations
+ without a specific permission
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Also check custom volume migrations against the source volume.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4ea154afdb3180d40936aefad36af6b525e8c3ec)
+---
+ internal/server/db/operationtype/operation_type.go | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/internal/server/db/operationtype/operation_type.go b/internal/server/db/operationtype/operation_type.go
+index 49bf620333..0d071f330b 100644
+--- a/internal/server/db/operationtype/operation_type.go
++++ b/internal/server/db/operationtype/operation_type.go
+@@ -301,6 +301,8 @@ func (t Type) Permission() (auth.ObjectType, auth.Entitlement) {
+ 		return auth.ObjectTypeStorageVolume, auth.EntitlementCanEdit
+ 	case VolumeRebuild:
+ 		return auth.ObjectTypeStorageVolume, auth.EntitlementCanEdit
++	case VolumeMigrate:
++		return auth.ObjectTypeStorageVolume, auth.EntitlementCanEdit
+ 
+ 	case BucketBackupCreate:
+ 		return auth.ObjectTypeStorageBucket, auth.EntitlementCanEdit

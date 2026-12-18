@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:25:56 -0500
+Subject: [PATCH] incusd/profiles: Re-check project restrictions when recording
+ a new profile
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 9eda1b8d49da6036689fadd7e1fd83949750082d)
+---
+ cmd/incusd/profiles.go | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/cmd/incusd/profiles.go b/cmd/incusd/profiles.go
+index c0aed70ed4..b60a0b8ceb 100644
+--- a/cmd/incusd/profiles.go
++++ b/cmd/incusd/profiles.go
+@@ -410,6 +410,12 @@ func profilesPost(d *Daemon, r *http.Request) response.Response {
+ 
+ 	// Update DB entry.
+ 	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
++		// Re-check in the transaction doing the write, as the project may have changed since.
++		err := project.AllowProfileCreation(tx, p.Name, req)
++		if err != nil {
++			return err
++		}
++
+ 		devices, err := dbCluster.APIToDevices(req.Devices)
+ 		if err != nil {
+ 			return err

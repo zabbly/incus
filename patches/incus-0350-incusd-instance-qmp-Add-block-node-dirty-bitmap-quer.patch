@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Mon, 26 Oct 2026 20:16:33 -0400
+Subject: [PATCH] incusd/instance/qmp: Add block node dirty bitmap query
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+---
+ .../server/instance/drivers/qmp/commands.go   | 23 +++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/internal/server/instance/drivers/qmp/commands.go b/internal/server/instance/drivers/qmp/commands.go
+index 18be052661..9f2a4ea37a 100644
+--- a/internal/server/instance/drivers/qmp/commands.go
++++ b/internal/server/instance/drivers/qmp/commands.go
+@@ -1482,6 +1482,29 @@ func (m *Monitor) BlockNodeSize(nodeName string) (int64, error) {
+ 	return 0, fmt.Errorf("Block node %q not found", nodeName)
+ }
+ 
++// BlockNodeDirtyBitmaps returns the dirty bitmaps of the given block node.
++func (m *Monitor) BlockNodeDirtyBitmaps(nodeName string) ([]BlockDirtyInfo, error) {
++	var resp struct {
++		Return []struct {
++			NodeName     string           `json:"node-name"`
++			DirtyBitmaps []BlockDirtyInfo `json:"dirty-bitmaps"`
++		} `json:"return"`
++	}
++
++	err := m.Run("query-named-block-nodes", nil, &resp)
++	if err != nil {
++		return nil, err
++	}
++
++	for _, node := range resp.Return {
++		if node.NodeName == nodeName {
++			return node.DirtyBitmaps, nil
++		}
++	}
++
++	return nil, fmt.Errorf("Block node %q not found", nodeName)
++}
++
+ // blockJobDismiss dismisses a concluded block job.
+ func (m *Monitor) blockJobDismiss(jobID string) error {
+ 	var args struct {

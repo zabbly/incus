@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:51:29 -0500
+Subject: [PATCH] incusd/network/ovn: Count static addresses of NICs on the
+ uplink as external subnets in use
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit d35ac416a22349f594c8de3a8219bdf81641fc20)
+---
+ internal/server/network/driver_ovn.go | 42 +++++++++++++++++++++++++++
+ 1 file changed, 42 insertions(+)
+
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index 19562fdf44..7ce71df0c4 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -437,8 +437,15 @@ func (n *ovn) getExternalSubnetInUse(uplinkNetworkName string) ([]externalSubnet
+ 		return nil, err
+ 	}
+ 
++	// Get static addresses of the NICs that are connected to our uplink directly.
++	uplinkNICAddresses, err := n.uplinkNICAddresses(uplinkNetworkName)
++	if err != nil {
++		return nil, err
++	}
++
+ 	externalSubnets = append(externalSubnets, ovnNetworkExternalSubnets...)
+ 	externalSubnets = append(externalSubnets, ovnNICExternalRoutes...)
++	externalSubnets = append(externalSubnets, uplinkNICAddresses...)
+ 
+ 	return externalSubnets, nil
+ }
+@@ -7068,6 +7075,41 @@ func (n *ovn) ovnNICExternalRoutes(ovnProjectNetworksWithOurUplink map[string][]
+ 	return externalRoutes, nil
+ }
+ 
++// uplinkNICAddresses returns a list of the static addresses used by NICs connected directly to the uplink network.
++func (n *ovn) uplinkNICAddresses(uplinkNetworkName string) ([]externalSubnetUsage, error) {
++	nicAddresses := make([]externalSubnetUsage, 0)
++
++	// Uplink networks are always in the default project and are never OVN networks.
++	err := UsedByInstanceDevices(n.state, api.ProjectDefaultName, uplinkNetworkName, "", func(inst db.InstanceArgs, nicName string, nicConfig map[string]string) error {
++		for _, key := range []string{"ipv4.address", "ipv6.address"} {
++			// Routed and IPVLAN NICs accept a list of addresses.
++			for _, address := range util.SplitNTrimSpace(nicConfig[key], ",", -1, true) {
++				nicIP := net.ParseIP(nicAddressIP(address))
++				if nicIP == nil {
++					continue
++				}
++
++				nicAddresses = append(nicAddresses, externalSubnetUsage{
++					subnet:          IPToNet(nicIP),
++					networkProject:  api.ProjectDefaultName,
++					networkName:     uplinkNetworkName,
++					instanceProject: inst.Project,
++					instanceName:    inst.Name,
++					instanceDevice:  nicName,
++					usageType:       subnetUsageInstance,
++				})
++			}
++		}
++
++		return nil
++	})
++	if err != nil {
++		return nil, err
++	}
++
++	return nicAddresses, nil
++}
++
+ // validateRouterForUplink checks the child networks, NIC external routes and listen addresses on our logical router against a new uplink.
+ func (n *ovn) validateRouterForUplink(uplink *api.Network) error {
+ 	children, err := n.childNetworks()

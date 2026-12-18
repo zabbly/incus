@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Sun, 6 Dec 2026 10:53:34 -0500
+Subject: [PATCH] incusd: Check edit access ahead of a clustered refresh
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit f85a366d7fc2c9a66243fa8f709272ec5cf743e3)
+---
+ cmd/incusd/instances_post.go | 52 ++++++++++++++++++------------------
+ 1 file changed, 26 insertions(+), 26 deletions(-)
+
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index 31d1aee52c..6bad1ef78c 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -1558,6 +1558,32 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
+ 		instanceTypeDisk = disk
+ 	}
+ 
++	// A refresh overwrites an existing instance, which requires edit access to it.
++	if req.Source.Refresh && req.Name != "" {
++		var exists bool
++
++		err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
++			id, err := tx.GetInstanceID(ctx, targetProjectName, req.Name)
++			if err != nil && !response.IsNotFoundError(err) {
++				return err
++			}
++
++			exists = err == nil && id > 0
++
++			return nil
++		})
++		if err != nil {
++			return response.SmartError(err)
++		}
++
++		if exists {
++			err = s.Authorizer.CheckPermission(r.Context(), r, auth.ObjectInstance(targetProjectName, req.Name), auth.EntitlementCanEdit)
++			if err != nil {
++				return response.SmartError(err)
++			}
++		}
++	}
++
+ 	// Special handling for instance refresh.
+ 	// For all other situations, we're headed towards the scheduler, but for this case, we can short circuit it.
+ 	if s.ServerClustered && !clusterNotification && req.Source.Type == "migration" && req.Source.Refresh {
+@@ -1619,32 +1645,6 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
+ 		}
+ 	}
+ 
+-	// A refresh overwrites an existing instance, which requires edit access to it.
+-	if req.Source.Refresh && req.Name != "" {
+-		var exists bool
+-
+-		err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+-			id, err := tx.GetInstanceID(ctx, targetProjectName, req.Name)
+-			if err != nil && !response.IsNotFoundError(err) {
+-				return err
+-			}
+-
+-			exists = err == nil && id > 0
+-
+-			return nil
+-		})
+-		if err != nil {
+-			return response.SmartError(err)
+-		}
+-
+-		if exists {
+-			err = s.Authorizer.CheckPermission(r.Context(), r, auth.ObjectInstance(targetProjectName, req.Name), auth.EntitlementCanEdit)
+-			if err != nil {
+-				return response.SmartError(err)
+-			}
+-		}
+-	}
+-
+ 	var allMembers []db.NodeInfo
+ 
+ 	err = s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {

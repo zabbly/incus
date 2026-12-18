@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:25:22 -0500
+Subject: [PATCH] incusd/console: Keep a single screenshot per instance and
+ bound its retrieval
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 38ee1598c2e3de4d5c46e67f892862aa67e4ccb7)
+---
+ cmd/incusd/instance_console.go       | 14 ++++++++++++++
+ internal/server/response/response.go | 11 +++++++++++
+ 2 files changed, 25 insertions(+)
+
+diff --git a/cmd/incusd/instance_console.go b/cmd/incusd/instance_console.go
+index 8efcee6466..9050ee5747 100644
+--- a/cmd/incusd/instance_console.go
++++ b/cmd/incusd/instance_console.go
+@@ -26,6 +26,7 @@ import (
+ 	"github.com/lxc/incus/v7/internal/server/instance"
+ 	"github.com/lxc/incus/v7/internal/server/instance/instancetype"
+ 	"github.com/lxc/incus/v7/internal/server/lifecycle"
++	"github.com/lxc/incus/v7/internal/server/locking"
+ 	"github.com/lxc/incus/v7/internal/server/operations"
+ 	"github.com/lxc/incus/v7/internal/server/request"
+ 	"github.com/lxc/incus/v7/internal/server/response"
+@@ -82,6 +83,9 @@ const consoleConnectTimeout = 10 * time.Second
+ // errConsoleEnded is returned to websockets connecting after their session ended.
+ var errConsoleEnded = errors.New("Console session has ended")
+ 
++// consoleScreenshotTimeout is how long the client gets to retrieve a screenshot.
++const consoleScreenshotTimeout = time.Minute
++
+ func (s *consoleWs) metadata() any {
+ 	fds := jmap.Map{}
+ 	for fd, secret := range s.fds {
+@@ -797,17 +801,27 @@ func instanceConsoleLogGet(d *Daemon, r *http.Request) response.Response {
+ 
+ 		var headers map[string]string
+ 		if consoleLogType == "vga" {
++			// Only keep one screenshot per instance so that unread ones can't pile up.
++			unlock, _ := locking.TryLock(fmt.Sprintf("ConsoleScreenshot_%d", inst.ID()))
++			if unlock == nil {
++				return response.Conflict(errors.New("A screenshot of this instance is already being retrieved"))
++			}
++
+ 			// QEMU opens the file by path, so use a per-request name in a directory only root can write to.
+ 			screenshotFile, err := os.CreateTemp(internalUtil.RunPath(), fmt.Sprintf("screenshot_%d_*", inst.ID()))
+ 			if err != nil {
++				unlock()
+ 				return response.SmartError(fmt.Errorf("Couldn't create screenshot file: %w", err))
+ 			}
+ 
+ 			ent.Cleanup = func() {
+ 				_ = screenshotFile.Close()
+ 				_ = os.Remove(screenshotFile.Name())
++				unlock()
+ 			}
+ 
++			ent.Timeout = consoleScreenshotTimeout
++
+ 			err = v.ConsoleScreenshot(screenshotFile)
+ 			if err != nil {
+ 				ent.Cleanup()
+diff --git a/internal/server/response/response.go b/internal/server/response/response.go
+index 6e09a08c96..d0dcc3cc01 100644
+--- a/internal/server/response/response.go
++++ b/internal/server/response/response.go
+@@ -418,6 +418,9 @@ type FileResponseEntry struct {
+ 
+ 	// Optional.
+ 	Cleanup func()
++
++	// Optional, how long the client gets to retrieve the file (single file responses only).
++	Timeout time.Duration
+ }
+ 
+ type fileResponse struct {
+@@ -454,6 +457,14 @@ func (r *fileResponse) Render(w http.ResponseWriter) error {
+ 			defer r.files[0].Cleanup()
+ 		}
+ 
++		// Don't let a stalled client hold on to the file.
++		if r.files[0].Timeout > 0 {
++			err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(r.files[0].Timeout))
++			if err != nil {
++				return err
++			}
++		}
++
+ 		if r.files[0].File != nil {
+ 			rs = r.files[0].File
+ 			mt = r.files[0].FileModified

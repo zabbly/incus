@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:42:38 -0500
+Subject: [PATCH] incusd/networks: Only show host interfaces through a project
+ the user can view
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 3bba61022a1b6552bcc70a7a655c3e98c9e10ea9)
+---
+ cmd/incusd/networks.go | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/cmd/incusd/networks.go b/cmd/incusd/networks.go
+index 120b7c0ff9..19738fa19e 100644
+--- a/cmd/incusd/networks.go
++++ b/cmd/incusd/networks.go
+@@ -1126,6 +1126,8 @@ func canAccessNetwork(s *state.State, r *http.Request, projectName string, reqPr
+ 		return false, nil
+ 	}
+ 
++	var userHasProjectPermission auth.PermissionChecker
++
+ 	// Check for basic access.
+ 	if managed {
+ 		userHasPermission, err := s.Authorizer.GetPermissionChecker(r.Context(), r, auth.EntitlementCanView, auth.ObjectTypeNetwork)
+@@ -1145,6 +1147,11 @@ func canAccessNetwork(s *state.State, r *http.Request, projectName string, reqPr
+ 		if !userHasResourcesPermission(auth.ObjectServer()) {
+ 			return false, nil
+ 		}
++
++		userHasProjectPermission, err = s.Authorizer.GetPermissionChecker(r.Context(), r, auth.EntitlementCanView, auth.ObjectTypeProject)
++		if err != nil {
++			return false, err
++		}
+ 	}
+ 
+ 	// Check if a project using that network allows access to it.
+@@ -1153,6 +1160,11 @@ func canAccessNetwork(s *state.State, r *http.Request, projectName string, reqPr
+ 			continue
+ 		}
+ 
++		// Host interfaces are only shown through a project the user can view.
++		if userHasProjectPermission != nil && !userHasProjectPermission(auth.ObjectProject(reqProject.Name)) {
++			continue
++		}
++
+ 		if project.NetworkAllowed(reqProject, networkName, managed) {
+ 			return true, nil
+ 		}

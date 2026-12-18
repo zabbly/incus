@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:37:56 -0500
+Subject: [PATCH] incusd/device/nic_ovn: Don't lock the SR-IOV mutex twice when
+ stopping a vDPA NIC
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit cdfbfde5009029a72d9cdd15652bcdc3368cbfb4)
+---
+ internal/server/device/nic_ovn.go | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/internal/server/device/nic_ovn.go b/internal/server/device/nic_ovn.go
+index 72c4879406..32e33cfbf3 100644
+--- a/internal/server/device/nic_ovn.go
++++ b/internal/server/device/nic_ovn.go
+@@ -1547,7 +1547,6 @@ func (d *nicOVN) postStop() error {
+ 		}
+ 
+ 		// Restoring host-side interface.
+-		network.SRIOVVirtualFunctionMutex.Lock()
+ 		err = networkSRIOVRestoreVF(d.deviceCommon, false, v)
+ 		if err != nil {
+ 			network.SRIOVVirtualFunctionMutex.Unlock()

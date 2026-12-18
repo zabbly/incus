@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:26:51 -0500
+Subject: [PATCH] incusd/instance/qemu: Bound the CPU topology and the NIC
+ queue count
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit d378463a543ef47951c8d77022f8c17d35662e23)
+---
+ doc/reference/instance_options.md             |  1 +
+ .../server/device/device_utils_network.go     |  3 ++-
+ .../server/instance/drivers/driver_qemu.go    |  3 ++-
+ shared/validate/validate.go                   | 10 +++++++-
+ shared/validate/validate_test.go              | 23 +++++++++++++++++++
+ 5 files changed, 37 insertions(+), 3 deletions(-)
+
+diff --git a/doc/reference/instance_options.md b/doc/reference/instance_options.md
+index df045300ac..deb394ecb5 100644
+--- a/doc/reference/instance_options.md
++++ b/doc/reference/instance_options.md
+@@ -163,6 +163,7 @@ You can also request a specific CPU topology by setting `limits.cpu` to a value
+ Any of the three fields may be omitted, in which case it defaults to `1`.
+ For example, `sockets=2` results in two vCPUs (two sockets, each with a single core and a single thread), while `cores=4` results in four vCPUs (a single socket with four cores).
+ The resulting topology is exposed verbatim to the guest and the vCPUs are not pinned to specific physical cores on the host.
++The total number of vCPUs in a topology cannot exceed 4096.
+ 
+ ```{note}
+ Using the CPU topology syntax is incompatible with CPU hotplugging.
+diff --git a/internal/server/device/device_utils_network.go b/internal/server/device/device_utils_network.go
+index 1fa4890197..352a08f452 100644
+--- a/internal/server/device/device_utils_network.go
++++ b/internal/server/device/device_utils_network.go
+@@ -817,7 +817,8 @@ func nicQdiscQueueCount(instConfig map[string]string) (int, error) {
+ 		return 0, err
+ 	}
+ 
+-	return max(int(cpus), 2), nil
++	// Match the queue count of the QEMU driver.
++	return int(min(max(cpus, 2), 256)), nil
+ }
+ 
+ // networkSetupQdisc puts a qdisc in place, replacing any existing one at the same location.
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 1a9d564237..599a8597ac 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -6290,7 +6290,8 @@ func (d *qemu) addNetDevConfig(busName string, qemuDev map[string]any, bootIndex
+ 	// Returns the number of queues to use with NIC.
+ 	configureQueues := func(cpuCount int) int {
+ 		// Number of queues is the same as number of vCPUs. Run with a minimum of two queues.
+-		queueCount := max(cpuCount, 2)
++		// The kernel doesn't allow more than 256 queues on a TAP device.
++		queueCount := min(max(cpuCount, 2), 256)
+ 
+ 		// Number of vectors is number of vCPUs * 2 (RX/TX) + 2 (config/control MSI-X).
+ 		vectors := 2*queueCount + 2
+diff --git a/shared/validate/validate.go b/shared/validate/validate.go
+index 4d52e82765..d3d649bea7 100644
+--- a/shared/validate/validate.go
++++ b/shared/validate/validate.go
+@@ -1026,6 +1026,9 @@ func IsValidCPUSet(value string) error {
+ 	return nil
+ }
+ 
++// maxCPUTopologySize bounds the CPU count of a CPU topology.
++const maxCPUTopologySize = 4096
++
+ // ParseCPUTopology parses a CPU topology definition of the form "sockets=2,cores=4,threads=2".
+ // Any of the three fields may be omitted, in which case it defaults to 1.
+ // It returns the number of sockets, cores (per socket) and threads (per core).
+@@ -1049,7 +1052,7 @@ func ParseCPUTopology(value string) (int, int, int, error) {
+ 		seen[key] = true
+ 
+ 		count, err := strconv.Atoi(fields[1])
+-		if err != nil || count < 1 {
++		if err != nil || count < 1 || count > maxCPUTopologySize {
+ 			return 0, 0, 0, fmt.Errorf("Invalid CPU topology value for %q: %q", key, fields[1])
+ 		}
+ 
+@@ -1065,6 +1068,11 @@ func ParseCPUTopology(value string) (int, int, int, error) {
+ 		}
+ 	}
+ 
++	// Each value is bounded so this can't overflow.
++	if sockets*cores*threads > maxCPUTopologySize {
++		return 0, 0, 0, fmt.Errorf("CPU topology exceeds the maximum of %d CPUs", maxCPUTopologySize)
++	}
++
+ 	return sockets, cores, threads, nil
+ }
+ 
+diff --git a/shared/validate/validate_test.go b/shared/validate/validate_test.go
+index 947f4fb30d..225f6b310c 100644
+--- a/shared/validate/validate_test.go
++++ b/shared/validate/validate_test.go
+@@ -140,3 +140,26 @@ func ExampleIsValidCPUSet() {
+ 	// Cannot define CPU multiple times
+ 	// Cannot define CPU multiple times
+ }
++
++func ExampleIsValidCPUTopology() {
++	tests := []string{
++		"sockets=2,cores=4,threads=2",
++		"cores=4096",
++		"sockets=0",
++		"sockets=4097",
++		"sockets=64,cores=65",
++		"sockets=281474976710657,cores=1,threads=1",
++	}
++
++	for _, v := range tests {
++		err := validate.IsValidCPUTopology(v)
++		fmt.Printf("%s, %t\n", v, err == nil)
++	}
++
++	// Output: sockets=2,cores=4,threads=2, true
++	// cores=4096, true
++	// sockets=0, false
++	// sockets=4097, false
++	// sockets=64,cores=65, false
++	// sockets=281474976710657,cores=1,threads=1, false
++}

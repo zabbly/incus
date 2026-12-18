@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:42:59 -0500
+Subject: [PATCH] shared/idmap: Shift the root ID of file capabilities through
+ the map
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b7c7c9c6c0712dc209ef35e069cecefbf2e122dc)
+---
+ shared/idmap/set_linux.go   | 12 +++++++++---
+ shared/idmap/shift_linux.go | 14 ++++++++++++++
+ 2 files changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/shared/idmap/set_linux.go b/shared/idmap/set_linux.go
+index fc500c9fc0..1ac4364646 100644
+--- a/shared/idmap/set_linux.go
++++ b/shared/idmap/set_linux.go
+@@ -190,9 +190,15 @@ func (m *Set) doShiftIntoContainer(dir string, how string, skipper ShiftSkipper)
+ 
+ 			// Shift capabilities.
+ 			if len(caps) != 0 {
+-				rootUID := int64(0)
+-				if how == "in" {
+-					rootUID, _ = m.ShiftIntoNS(0, 0)
++				rootUID := capsRootUID(caps)
++				if how == "in" || rootUID != 0 {
++					rootUID, _ = m.doShiftIntoNS(rootUID, -1, how)
++				}
++
++				// The owner change above already removed the capabilities.
++				if rootUID == -1 {
++					logger.Warnf("Dropping file capabilities of an unmapped user on %q", p)
++					return nil
+ 				}
+ 
+ 				if how != "in" || atomic.LoadInt32(&VFS3FSCaps) == VFS3FSCapsSupported {
+diff --git a/shared/idmap/shift_linux.go b/shared/idmap/shift_linux.go
+index f478adcd62..7398a00591 100644
+--- a/shared/idmap/shift_linux.go
++++ b/shared/idmap/shift_linux.go
+@@ -401,6 +401,7 @@ static int create_detached_idmapped_mount(const char *path, const char *fstype)
+ import "C"
+ 
+ import (
++	"encoding/binary"
+ 	"errors"
+ 	"fmt"
+ 	"os"
+@@ -445,6 +446,19 @@ func GetCaps(path string) ([]byte, error) {
+ 	return []byte(valueStr), nil
+ }
+ 
++// capsRootUID returns the root uid that the capabilities are restricted to (0 prior to revision 3).
++func capsRootUID(caps []byte) int64 {
++	if len(caps) < C.sizeof_struct_vfs_ns_cap_data {
++		return 0
++	}
++
++	if binary.LittleEndian.Uint32(caps)&C.VFS_CAP_REVISION_MASK != C.VFS_CAP_REVISION_3 {
++		return 0
++	}
++
++	return int64(binary.LittleEndian.Uint32(caps[C.sizeof_struct_vfs_ns_cap_data-4:]))
++}
++
+ // SetCaps applies the caps for a particular root uid.
+ func SetCaps(path string, caps []byte, uid int64) error {
+ 	cpath := C.CString(path)

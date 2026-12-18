@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Wed, 2 Dec 2026 11:33:08 -0500
+Subject: [PATCH] incusd/device/nic_ovn: Require the network's default ACL
+ action on NICs of networks with ACLs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A differing action already stored on a NIC is kept but ignored.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 05bf1636d9e8301a203b5397e28e70d036aef862)
+---
+ doc/config_options.txt                      |  4 +-
+ doc/howto/network_acls.md                   |  1 +
+ internal/server/device/nic_ovn.go           | 11 +++-
+ internal/server/metadata/configuration.json |  4 +-
+ internal/server/network/driver_ovn.go       | 56 +++++++++++++++++++--
+ test/suites/network_ovn.sh                  | 20 ++++++++
+ 6 files changed, 86 insertions(+), 10 deletions(-)
+
+diff --git a/doc/config_options.txt b/doc/config_options.txt
+index 4882f24781..07978ae0c3 100644
+--- a/doc/config_options.txt
++++ b/doc/config_options.txt
+@@ -1287,7 +1287,7 @@ The `local` routing table (255) cannot be used.
+ :managed: "no"
+ :shortdesc: "Action to use for egress traffic that doesn't match any ACL rule"
+ :type: "string"
+-
++This can't differ from the network's default action when the network has ACLs of its own.
+ ```
+ 
+ ```{config:option} security.acls.default.egress.logged devices-nic_ovn
+@@ -1303,7 +1303,7 @@ The `local` routing table (255) cannot be used.
+ :managed: "no"
+ :shortdesc: "Action to use for ingress traffic that doesn't match any ACL rule"
+ :type: "string"
+-
++This can't differ from the network's default action when the network has ACLs of its own.
+ ```
+ 
+ ```{config:option} security.acls.default.ingress.logged devices-nic_ovn
+diff --git a/doc/howto/network_acls.md b/doc/howto/network_acls.md
+index 4009f41c3f..10aff6db82 100644
+--- a/doc/howto/network_acls.md
++++ b/doc/howto/network_acls.md
+@@ -213,6 +213,7 @@ This rule rejects all traffic that doesn't match any of the rules in the applied
+ 
+ You can change this behavior with the network and NIC level `security.acls.default.ingress.action` and `security.acls.default.egress.action` settings.
+ The NIC level settings override the network level settings.
++On OVN networks, the NIC level default actions can't differ from those of a network that has ACLs of its own.
+ 
+ For example, to set the default action for inbound traffic to `allow` for all instances connected to a network, use the following command:
+ 
+diff --git a/internal/server/device/nic_ovn.go b/internal/server/device/nic_ovn.go
+index 98f0b0cf8c..a4ec1e3c61 100644
+--- a/internal/server/device/nic_ovn.go
++++ b/internal/server/device/nic_ovn.go
+@@ -46,6 +46,7 @@ type ovnNet interface {
+ 
+ 	UplinkName() string
+ 	InstanceDevicePortValidateExternalAddress(instanceProject api.Project, deviceInstance instance.Instance, deviceName string, externalAddress net.IP) error
++	InstanceDevicePortValidateACLDefaults(instanceProject api.Project, deviceInstance instance.Instance, deviceName string, devConfig deviceConfig.Device) error
+ 	InstanceDevicePortValidateExternalRoutes(instanceProject api.Project, deviceInstance instance.Instance, deviceName string, externalRoutes []*net.IPNet) error
+ 	InstanceDevicePortValidateAddresses(instanceUUID string, deviceName string, devConfig deviceConfig.Device) error
+ 	InstanceDevicePortAdd(instanceUUID string, deviceName string, devConfig deviceConfig.Device) error
+@@ -235,7 +236,7 @@ func (d *nicOVN) validateConfig(instConf instance.ConfigReader, partialValidatio
+ 		"security.acls",
+ 
+ 		// gendoc:generate(entity=devices, group=nic_ovn, key=security.acls.default.ingress.action)
+-		//
++		// This can't differ from the network's default action when the network has ACLs of its own.
+ 		// ---
+ 		//  type: string
+ 		//  default: reject
+@@ -244,7 +245,7 @@ func (d *nicOVN) validateConfig(instConf instance.ConfigReader, partialValidatio
+ 		"security.acls.default.ingress.action",
+ 
+ 		// gendoc:generate(entity=devices, group=nic_ovn, key=security.acls.default.egress.action)
+-		//
++		// This can't differ from the network's default action when the network has ACLs of its own.
+ 		// ---
+ 		//  type: string
+ 		//  default: reject
+@@ -629,6 +630,12 @@ func (d *nicOVN) validateConfig(instConf instance.ConfigReader, partialValidatio
+ 		}
+ 	}
+ 
++	// Check the default ACL actions don't change those of a network with ACLs.
++	err = d.network.InstanceDevicePortValidateACLDefaults(instConf.Project(), d.inst, d.name, d.config)
++	if err != nil {
++		return err
++	}
++
+ 	// Check Security ACLs exist and can be applied to the network.
+ 	if d.config["security.acls"] != "" {
+ 		aclNames := util.SplitNTrimSpace(d.config["security.acls"], ",", -1, true)
+diff --git a/internal/server/metadata/configuration.json b/internal/server/metadata/configuration.json
+index 2d568e46b2..d091188f96 100644
+--- a/internal/server/metadata/configuration.json
++++ b/internal/server/metadata/configuration.json
+@@ -1434,7 +1434,7 @@
+ 					{
+ 						"security.acls.default.egress.action": {
+ 							"default": "reject",
+-							"longdesc": "",
++							"longdesc": "This can't differ from the network's default action when the network has ACLs of its own.",
+ 							"managed": "no",
+ 							"shortdesc": "Action to use for egress traffic that doesn't match any ACL rule",
+ 							"type": "string"
+@@ -1452,7 +1452,7 @@
+ 					{
+ 						"security.acls.default.ingress.action": {
+ 							"default": "reject",
+-							"longdesc": "",
++							"longdesc": "This can't differ from the network's default action when the network has ACLs of its own.",
+ 							"managed": "no",
+ 							"shortdesc": "Action to use for ingress traffic that doesn't match any ACL rule",
+ 							"type": "string"
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index 7429086f10..281ed50584 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -5747,8 +5747,9 @@ func (n *ovn) Update(newNetwork api.NetworkPut, targetNode string, clientType re
+ 					// If there are ACLs being applied, then decide if the default rule config
+ 					// has changed materially for the NIC and update it if needed.
+ 					for _, k := range changedDefaultRuleKeys {
++						// The NIC can't override the action of a network with ACLs.
+ 						_, found := nicConfig[k]
+-						if found {
++						if found && (len(newACLs) == 0 || !strings.HasSuffix(k, ".action")) {
+ 							continue // Skip if changed key is overridden in NIC.
+ 						}
+ 
+@@ -5756,6 +5757,11 @@ func (n *ovn) Update(newNetwork api.NetworkPut, targetNode string, clientType re
+ 						break
+ 					}
+ 
++					// The action set on the NIC starts or stops being used as the network gets or loses its ACLs.
++					if (len(oldACLs) == 0) != (len(newACLs) == 0) && (nicConfig["security.acls.default.ingress.action"] != "" || nicConfig["security.acls.default.egress.action"] != "") {
++						defaultRuleChange = true
++					}
++
+ 					// If the default rule config has changed materially for this NIC or the
+ 					// network previously didn't have any ACLs applied and now does, then add
+ 					// the default rule to the NIC.
+@@ -6860,6 +6866,12 @@ func (n *ovn) InstanceDevicePortStart(opts *OVNInstanceNICSetupOpts, securityACL
+ 	ingressAction, ingressLogged := n.instanceDeviceACLDefaults(opts.DeviceConfig, "ingress")
+ 	egressAction, egressLogged := n.instanceDeviceACLDefaults(opts.DeviceConfig, "egress")
+ 
++	for actionKey, action := range map[string]string{"security.acls.default.ingress.action": ingressAction, "security.acls.default.egress.action": egressAction} {
++		if opts.DeviceConfig[actionKey] != "" && opts.DeviceConfig[actionKey] != action {
++			n.logger.Warn("Ignoring NIC default ACL action as the network has ACLs", logger.Ctx{"port": instancePortName, "key": actionKey, "nicAction": opts.DeviceConfig[actionKey], "networkAction": action})
++		}
++	}
++
+ 	if len(nicACLNames) > 0 || len(securityACLsRemove) > 0 {
+ 		var aclNameIDs map[string]int64
+ 
+@@ -7105,25 +7117,61 @@ func (n *ovn) InstanceDevicePortStart(opts *OVNInstanceNICSetupOpts, securityACL
+ 	return instancePortName, dnsIPs, nil
+ }
+ 
++// hasACLs returns whether the network has ACLs of its own.
++func (n *ovn) hasACLs() bool {
++	return len(util.SplitNTrimSpace(n.config["security.acls"], ",", -1, true)) > 0
++}
++
+ // instanceDeviceACLDefaults returns the action and logging mode to use for the specified direction's default rule.
+ // If the security.acls.default.{in,e}gress.action or security.acls.default.{in,e}gress.logged settings are not
+ // specified in the NIC device config, then the settings on the network are used, and if not specified there then
+ // it returns "reject" and false respectively.
++// The action of a network with ACLs can't be overridden, as it also decides how those ACLs are ordered.
+ func (n *ovn) instanceDeviceACLDefaults(devConfig deviceConfig.Device, direction string) (string, bool) {
++	actionKey := fmt.Sprintf("security.acls.default.%s.action", direction)
+ 	defaults := map[string]string{
+-		fmt.Sprintf("security.acls.default.%s.action", direction): "reject",
++		actionKey: "reject",
+ 		fmt.Sprintf("security.acls.default.%s.logged", direction): "false",
+ 	}
+ 
+ 	for k := range defaults {
+-		if devConfig[k] != "" {
++		if devConfig[k] != "" && (k != actionKey || !n.hasACLs()) {
+ 			defaults[k] = devConfig[k]
+ 		} else if n.config[k] != "" {
+ 			defaults[k] = n.config[k]
+ 		}
+ 	}
+ 
+-	return defaults[fmt.Sprintf("security.acls.default.%s.action", direction)], util.IsTrue(defaults[fmt.Sprintf("security.acls.default.%s.logged", direction)])
++	return defaults[actionKey], util.IsTrue(defaults[fmt.Sprintf("security.acls.default.%s.logged", direction)])
++}
++
++// InstanceDevicePortValidateACLDefaults checks that the NIC doesn't change the default action of a network with ACLs.
++func (n *ovn) InstanceDevicePortValidateACLDefaults(instanceProject api.Project, deviceInstance instance.Instance, deviceName string, devConfig deviceConfig.Device) error {
++	if !n.hasACLs() {
++		return nil
++	}
++
++	for _, direction := range []string{"ingress", "egress"} {
++		actionKey := fmt.Sprintf("security.acls.default.%s.action", direction)
++		netAction, _ := n.instanceDeviceACLDefaults(nil, direction)
++		if devConfig[actionKey] == "" || devConfig[actionKey] == netAction {
++			continue
++		}
++
++		// Values stored before the network got its ACLs are kept (and ignored) so that existing instances remain valid.
++		storedConfigs, err := n.instanceDeviceStoredConfigs(instanceProject.Name, deviceInstance, deviceName)
++		if err != nil {
++			return err
++		}
++
++		if slices.ContainsFunc(storedConfigs, func(storedConfig map[string]string) bool { return storedConfig[actionKey] == devConfig[actionKey] }) {
++			continue
++		}
++
++		return fmt.Errorf("NIC %q must be %q or unset as network %q has ACLs", actionKey, netAction, n.name)
++	}
++
++	return nil
+ }
+ 
+ // InstanceDevicePortIPs returns the allocated IPs for a device port.
+diff --git a/test/suites/network_ovn.sh b/test/suites/network_ovn.sh
+index c2968f6ee5..a3aeab7cf4 100644
+--- a/test/suites/network_ovn.sh
++++ b/test/suites/network_ovn.sh
+@@ -1961,6 +1961,26 @@ test_network_ovn_acl() {
+     ! incus exec c2 -- ping -c1 -w5 -4 c1.incus || false
+     ! incus exec c2 -- ping -c1 -w5 -6 c1.incus || false
+ 
++    # Check a NIC can't change the default actions of a network with ACLs.
++    ! incus config device set c1 eth0 security.acls.default.ingress.action=allow || false
++    ! incus config device set c1 eth0 security.acls.default.egress.action=allow || false
++    incus config device set c1 eth0 security.acls.default.ingress.action=reject
++    incus config device unset c1 eth0 security.acls.default.ingress.action
++
++    # Check a default action set on the NIC before the network got its ACLs is kept but ignored.
++    incus network unset ovn0 security.acls
++    incus config device set c1 eth0 security.acls.default.ingress.action=allow
++    incus network set ovn0 security.acls=incusbr0-ping
++    sleep 2
++    ! incus exec c2 -- ping -c1 -w5 -4 10.10.11.2 || false
++    ! incus exec c2 -- ping -c1 -w5 -6 fd42:4242:4242:1011::2 || false
++    incus config set c1 user.foo=bar
++    incus restart -f c1
++    sleep 5
++    ! incus exec c2 -- ping -c1 -w5 -4 10.10.11.2 || false
++    ! incus exec c2 -- ping -c1 -w5 -6 fd42:4242:4242:1011::2 || false
++    incus config device unset c1 eth0 security.acls.default.ingress.action
++
+     # Create new ACL to allow ingress ping, assign to NIC and test pinging static assigned IPs.
+     incus network acl create ingress-ping
+     incus network acl rule add ingress-ping ingress action=allow protocol=icmp4

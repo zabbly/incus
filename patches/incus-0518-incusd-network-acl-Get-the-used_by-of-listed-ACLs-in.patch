@@ -1,0 +1,240 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:37:57 -0500
+Subject: [PATCH] incusd/network/acl: Get the used_by of listed ACLs in a
+ single pass
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit bbbef4f77e06b31071cf6cf27f7ef7ff6627b02a)
+---
+ cmd/incusd/network_acls.go                   |  19 ++--
+ internal/server/network/acl/acl_load.go      |  23 ++--
+ internal/server/network/acl/driver_common.go | 104 +++++++++++++------
+ 3 files changed, 100 insertions(+), 46 deletions(-)
+
+diff --git a/cmd/incusd/network_acls.go b/cmd/incusd/network_acls.go
+index 8eb242e4d9..2163c43a99 100644
+--- a/cmd/incusd/network_acls.go
++++ b/cmd/incusd/network_acls.go
+@@ -7,6 +7,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
++	"slices"
+ 	"time"
+ 
+ 	"github.com/lxc/incus/v7/internal/filter"
+@@ -234,11 +235,18 @@ func networkACLsGet(d *Daemon, r *http.Request) response.Response {
+ 	linkResults := make([]string, 0)
+ 	fullResults := make([]api.NetworkACL, 0)
+ 	for projectName, acls := range aclNames {
+-		for _, aclName := range acls {
+-			if !userHasPermission(auth.ObjectNetworkACL(projectName, aclName)) {
+-				continue
+-			}
++		// Only keep the ACLs that the user can view.
++		acls = slices.DeleteFunc(acls, func(aclName string) bool {
++			return !userHasPermission(auth.ObjectNetworkACL(projectName, aclName))
++		})
++
++		// Get the usage of all the ACLs in a single pass.
++		var usedBy map[string][]string
++		if mustLoadObjects {
++			usedBy, _ = acl.UsedByURLs(s, projectName, acls...) // Ignore errors, UsedBy will be nil.
++		}
+ 
++		for _, aclName := range acls {
+ 			if mustLoadObjects {
+ 				netACL, err := acl.LoadByName(s, projectName, aclName)
+ 				if err != nil {
+@@ -246,8 +254,7 @@ func networkACLsGet(d *Daemon, r *http.Request) response.Response {
+ 				}
+ 
+ 				netACLInfo := netACL.Info()
+-				netACLInfo.UsedBy, _ = netACL.UsedBy() // Ignore errors in UsedBy, will return nil.
+-				netACLInfo.UsedBy = project.FilterUsedBy(s.Authorizer, r, netACLInfo.UsedBy)
++				netACLInfo.UsedBy = project.FilterUsedBy(s.Authorizer, r, usedBy[aclName])
+ 
+ 				if clauses != nil && len(clauses.Clauses) > 0 {
+ 					match, err := filter.Match(*netACLInfo, *clauses)
+diff --git a/internal/server/network/acl/acl_load.go b/internal/server/network/acl/acl_load.go
+index 2c1cf2efd4..dd2e17b176 100644
+--- a/internal/server/network/acl/acl_load.go
++++ b/internal/server/network/acl/acl_load.go
+@@ -242,28 +242,23 @@ func UsedBy(s *state.State, aclProjectName string, usageFunc func(ctx context.Co
+ 		}
+ 
+ 		for _, acl := range acls {
+-			_, aclInfo, err := cluster.GetNetworkACLAPI(ctx, tx.Tx(), aclProjectName, acl.Name)
+-			if err != nil {
+-				return err
+-			}
+-
+ 			matchedACLNames := []string{}
+ 
+ 			// Ingress rules can specify ACL names in their Source subjects.
+-			for _, rule := range aclInfo.Ingress {
++			for _, rule := range acl.Ingress {
+ 				for _, subject := range util.SplitNTrimSpace(rule.Source, ",", -1, true) {
+ 					// Look for new matching ACLs, but ignore our own ACL reference in our own rules.
+-					if slices.Contains(matchACLNames, subject) && !slices.Contains(matchedACLNames, subject) && subject != aclInfo.Name {
++					if slices.Contains(matchACLNames, subject) && !slices.Contains(matchedACLNames, subject) && subject != acl.Name {
+ 						matchedACLNames = append(matchedACLNames, subject)
+ 					}
+ 				}
+ 			}
+ 
+ 			// Egress rules can specify ACL names in their Destination subjects.
+-			for _, rule := range aclInfo.Egress {
++			for _, rule := range acl.Egress {
+ 				for _, subject := range util.SplitNTrimSpace(rule.Destination, ",", -1, true) {
+ 					// Look for new matching ACLs, but ignore our own ACL reference in our own rules.
+-					if slices.Contains(matchACLNames, subject) && !slices.Contains(matchedACLNames, subject) && subject != aclInfo.Name {
++					if slices.Contains(matchACLNames, subject) && !slices.Contains(matchedACLNames, subject) && subject != acl.Name {
+ 						matchedACLNames = append(matchedACLNames, subject)
+ 					}
+ 				}
+@@ -271,6 +266,16 @@ func UsedBy(s *state.State, aclProjectName string, usageFunc func(ctx context.Co
+ 
+ 			if len(matchedACLNames) > 0 {
+ 				// Call usageFunc with a list of matched ACLs and info about the ACL.
++				// The record already has the rules, the config isn't needed.
++				aclInfo := &api.NetworkACL{
++					NetworkACLPost: api.NetworkACLPost{Name: acl.Name},
++					NetworkACLPut: api.NetworkACLPut{
++						Description: acl.Description,
++						Ingress:     acl.Ingress,
++						Egress:      acl.Egress,
++					},
++				}
++
+ 				err = usageFunc(ctx, tx, matchedACLNames, aclInfo, "", nil)
+ 				if err != nil {
+ 					return err
+diff --git a/internal/server/network/acl/driver_common.go b/internal/server/network/acl/driver_common.go
+index b069c54c87..f29dfcd2c9 100644
+--- a/internal/server/network/acl/driver_common.go
++++ b/internal/server/network/acl/driver_common.go
+@@ -127,6 +127,74 @@ func (d *common) Info() *api.NetworkACL {
+ 	return &info
+ }
+ 
++// usageURL returns the API endpoint of a resource reported by UsedBy.
++func usageURL(aclProjectName string, usageType any) (string, error) {
++	var uri string
++
++	switch u := usageType.(type) {
++	case db.InstanceArgs:
++		uri = fmt.Sprintf("/%s/instances/%s", version.APIVersion, u.Name)
++		if u.Project != api.ProjectDefaultName {
++			uri += fmt.Sprintf("?project=%s", u.Project)
++		}
++
++	case *api.Network:
++		uri = fmt.Sprintf("/%s/networks/%s", version.APIVersion, u.Name)
++		if aclProjectName != api.ProjectDefaultName {
++			uri += fmt.Sprintf("?project=%s", aclProjectName)
++		}
++
++	case dbCluster.Profile:
++		uri = fmt.Sprintf("/%s/profiles/%s", version.APIVersion, u.Name)
++		if u.Project != api.ProjectDefaultName {
++			uri += fmt.Sprintf("?project=%s", u.Project)
++		}
++
++	case *api.NetworkACL:
++		uri = fmt.Sprintf("/%s/network-acls/%s", version.APIVersion, u.Name)
++		if aclProjectName != api.ProjectDefaultName {
++			uri += fmt.Sprintf("?project=%s", aclProjectName)
++		}
++
++	default:
++		return "", fmt.Errorf("Unrecognised usage type %T", u)
++	}
++
++	return uri, nil
++}
++
++// UsedByURLs returns the API endpoints referencing each of the specified ACLs.
++func UsedByURLs(s *state.State, aclProjectName string, aclNames ...string) (map[string][]string, error) {
++	usedBy := make(map[string][]string, len(aclNames))
++	for _, aclName := range aclNames {
++		usedBy[aclName] = []string{}
++	}
++
++	// Find all networks, profiles, ACLs and instance NICs that use these Network ACLs.
++	err := UsedBy(s, aclProjectName, func(_ context.Context, _ *db.ClusterTx, matchedACLNames []string, usageType any, _ string, _ map[string]string) error {
++		uri, err := usageURL(aclProjectName, usageType)
++		if err != nil {
++			return err
++		}
++
++		for i, aclName := range matchedACLNames {
++			// Record the resource once, even if it lists the ACL multiple times.
++			if slices.Contains(matchedACLNames[:i], aclName) {
++				continue
++			}
++
++			usedBy[aclName] = append(usedBy[aclName], uri)
++		}
++
++		return nil
++	}, aclNames...)
++	if err != nil {
++		return nil, fmt.Errorf("Failed getting ACL usage: %w", err)
++	}
++
++	return usedBy, nil
++}
++
+ // usedBy returns a list of API endpoints referencing this ACL.
+ // If firstOnly is true then search stops at first result.
+ func (d *common) usedBy(firstOnly bool) ([]string, error) {
+@@ -134,39 +202,13 @@ func (d *common) usedBy(firstOnly bool) ([]string, error) {
+ 
+ 	// Find all networks, profiles and instance NICs that use this Network ACL.
+ 	err := UsedBy(d.state, d.projectName, func(ctx context.Context, tx *db.ClusterTx, _ []string, usageType any, _ string, _ map[string]string) error {
+-		switch u := usageType.(type) {
+-		case db.InstanceArgs:
+-			uri := fmt.Sprintf("/%s/instances/%s", version.APIVersion, u.Name)
+-			if u.Project != api.ProjectDefaultName {
+-				uri += fmt.Sprintf("?project=%s", u.Project)
+-			}
+-
+-			usedBy = append(usedBy, uri)
+-		case *api.Network:
+-			uri := fmt.Sprintf("/%s/networks/%s", version.APIVersion, u.Name)
+-			if d.projectName != api.ProjectDefaultName {
+-				uri += fmt.Sprintf("?project=%s", d.projectName)
+-			}
+-
+-			usedBy = append(usedBy, uri)
+-		case dbCluster.Profile:
+-			uri := fmt.Sprintf("/%s/profiles/%s", version.APIVersion, u.Name)
+-			if u.Project != api.ProjectDefaultName {
+-				uri += fmt.Sprintf("?project=%s", u.Project)
+-			}
+-
+-			usedBy = append(usedBy, uri)
+-		case *api.NetworkACL:
+-			uri := fmt.Sprintf("/%s/network-acls/%s", version.APIVersion, u.Name)
+-			if d.projectName != api.ProjectDefaultName {
+-				uri += fmt.Sprintf("?project=%s", d.projectName)
+-			}
+-
+-			usedBy = append(usedBy, uri)
+-		default:
+-			return fmt.Errorf("Unrecognised usage type %T", u)
++		uri, err := usageURL(d.projectName, usageType)
++		if err != nil {
++			return err
+ 		}
+ 
++		usedBy = append(usedBy, uri)
++
+ 		if firstOnly {
+ 			return db.ErrInstanceListStop
+ 		}

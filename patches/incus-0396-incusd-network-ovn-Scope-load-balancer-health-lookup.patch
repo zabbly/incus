@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:08:12 -0500
+Subject: [PATCH] incusd/network/ovn: Scope load balancer health lookups to the
+ backend's logical switch port
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 6b4ad289ee74b4bc950716b1ed0b6523ff268208)
+---
+ internal/server/network/driver_ovn.go         | 17 ++++++++++-
+ internal/server/network/ovn/ovn_sb_actions.go | 29 ++++++++++++++++---
+ 2 files changed, 41 insertions(+), 5 deletions(-)
+
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index aab57c810c..6b16753255 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -8747,6 +8747,21 @@ func (n *ovn) LoadBalancerState(lb api.NetworkLoadBalancer) (*api.NetworkLoadBal
+ 	if util.IsTrue(lb.Config["healthcheck"]) {
+ 		lbState.BackendHealth = map[string]api.NetworkLoadBalancerStateBackendHealth{}
+ 
++		// Get the OVN load balancers as those hold the logical ports of the backends.
++		ovnLBs := map[string]ovnNB.LoadBalancer{}
++		for _, protocol := range []string{"tcp", "udp"} {
++			ovnLB, err := n.ovnnb.GetLoadBalancer(context.TODO(), networkOVN.OVNLoadBalancer(fmt.Sprintf("%s-%s", n.getLoadBalancerName(lb.ListenAddress), protocol)))
++			if err != nil {
++				if errors.Is(err, networkOVN.ErrNotFound) {
++					continue
++				}
++
++				return nil, fmt.Errorf("Failed retrieving OVN load-balancer: %w", err)
++			}
++
++			ovnLBs[protocol] = *ovnLB
++		}
++
+ 		for _, backend := range lb.Backends {
+ 			backendHealth := api.NetworkLoadBalancerStateBackendHealth{}
+ 			backendHealth.Address = backend.TargetAddress
+@@ -8772,7 +8787,7 @@ func (n *ovn) LoadBalancerState(lb api.NetworkLoadBalancer) (*api.NetworkLoadBal
+ 					for i := range portRange {
+ 						port := portFirst + i
+ 
+-						status, err := n.ovnsb.GetServiceHealth(context.TODO(), backend.TargetAddress, lbPort.Protocol, int(port))
++						status, err := n.ovnsb.GetServiceHealth(context.TODO(), ovnLBs[lbPort.Protocol], backend.TargetAddress, int(port))
+ 						if err != nil {
+ 							return nil, fmt.Errorf("Failed retrieving OVN load-balancer health: %w", err)
+ 						}
+diff --git a/internal/server/network/ovn/ovn_sb_actions.go b/internal/server/network/ovn/ovn_sb_actions.go
+index 825e5ec131..d5caf93925 100644
+--- a/internal/server/network/ovn/ovn_sb_actions.go
++++ b/internal/server/network/ovn/ovn_sb_actions.go
+@@ -79,12 +79,33 @@ func (o *SB) DeleteMACBindings(ctx context.Context, portName OVNRouterPort, ips
+ 	return nil
+ }
+ 
+-// GetServiceHealth returns the current health record for a particular server and port.
+-func (o *SB) GetServiceHealth(ctx context.Context, address string, protocol string, port int) (string, error) {
++// GetServiceHealth returns the current health record for a particular load-balancer backend and port.
++func (o *SB) GetServiceHealth(ctx context.Context, lb ovnNB.LoadBalancer, address string, port int) (string, error) {
++	// Invalid load balancers have no health record.
++	if lb.Protocol == nil {
++		return "unknown", nil
++	}
++
++	// Get the logical port of the backend as its address is only unique within its own network.
++	var logicalPort string
++	for k, v := range lb.IPPortMappings {
++		// IPv6 addresses are stored bracketed in the mappings but not in the service monitor.
++		if strings.Trim(k, "[]") != address {
++			continue
++		}
++
++		logicalPort, _, _ = strings.Cut(v, ":")
++		break
++	}
++
++	if logicalPort == "" {
++		return "unknown", nil
++	}
++
+ 	services := []ovnSB.ServiceMonitor{}
+ 
+ 	err := o.client.WhereCache(func(srv *ovnSB.ServiceMonitor) bool {
+-		return srv.Protocol != nil && *srv.Protocol == protocol && srv.IP == address && srv.Port == port && srv.Status != nil
++		return srv.LogicalPort == logicalPort && srv.Protocol != nil && *srv.Protocol == *lb.Protocol && srv.IP == address && srv.Port == port && srv.Status != nil
+ 	}).List(ctx, &services)
+ 	if err != nil {
+ 		return "", err
+@@ -121,7 +142,7 @@ func (o *SB) CheckLoadBalancerOnline(ctx context.Context, lb ovnNB.LoadBalancer)
+ 				return false, err
+ 			}
+ 
+-			status, err := o.GetServiceHealth(ctx, host, *lb.Protocol, portInt)
++			status, err := o.GetServiceHealth(ctx, lb, host, portInt)
+ 			if err != nil {
+ 				return false, err
+ 			}

@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:38:35 -0500
+Subject: [PATCH] incusd/instances_post: Reload and check the instance before
+ updating its devices after a migration
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 6d5908cc260ce51591a9f48357bc22d65903ffed)
+---
+ cmd/incusd/instances_post.go | 36 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 34 insertions(+), 2 deletions(-)
+
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index deb01947b5..2bfdbca393 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -546,6 +546,12 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 		}
+ 
+ 		if migrationArgs.StoragePool != "" || req.Devices != nil {
++			// Reload the instance as its devices may have changed during the transfer.
++			inst, err = instance.LoadByProjectAndName(s, projectName, req.Name)
++			if err != nil {
++				return fmt.Errorf("Failed loading instance: %w", err)
++			}
++
+ 			// Update root device for the instance if needed.
+ 			updateNeeded := false
+ 
+@@ -580,13 +586,24 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 
+ 			if req.Devices != nil {
+ 				err = inst.ForEachDependentDiskType(func(dev deviceConfig.DeviceNamed) error {
+-					updateNeeded = true
+ 					reqDevice, ok := req.Devices[dev.Name]
+ 					if !ok {
+ 						return nil
+ 					}
+ 
+-					maps.Copy(devs[dev.Name], reqDevice)
++					// Skip devices that aren't local to the instance.
++					localDevice, ok := devs[dev.Name]
++					if !ok {
++						return nil
++					}
++
++					// Only update the device if the request changes it.
++					for k, v := range reqDevice {
++						if localDevice[k] != v {
++							localDevice[k] = v
++							updateNeeded = true
++						}
++					}
+ 
+ 					return nil
+ 				})
+@@ -628,6 +645,21 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 						return fmt.Errorf("Failed to get ID of moved instance: %w", err)
+ 					}
+ 
++					// Check the project restrictions and limits.
++					profileNames := make([]string, 0, len(inst.Profiles()))
++					for _, profile := range inst.Profiles() {
++						profileNames = append(profileNames, profile.Name)
++					}
++
++					err = project.AllowInstanceUpdate(tx, inst.Project().Name, inst.Name(), inst.ID(), api.InstancePut{
++						Config:   inst.LocalConfig(),
++						Devices:  devs,
++						Profiles: profileNames,
++					})
++					if err != nil {
++						return err
++					}
++
+ 					err = dbCluster.UpdateInstanceDevices(ctx, tx.Tx(), int64(id), devices)
+ 					if err != nil {
+ 						return err

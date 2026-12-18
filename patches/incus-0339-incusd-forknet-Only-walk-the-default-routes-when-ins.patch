@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:43:04 -0500
+Subject: [PATCH] incusd/forknet: Only walk the default routes when installing
+ ours
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+This also makes the lowest interface name own the default route as intended.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit b3066a45c2477686135f35151a5c9f41e534b453)
+---
+ cmd/incusd/main_forknet.go  | 28 ++++++++++------------
+ internal/server/ip/route.go | 48 +++++++++++++++++++++++++++----------
+ 2 files changed, 47 insertions(+), 29 deletions(-)
+
+diff --git a/cmd/incusd/main_forknet.go b/cmd/incusd/main_forknet.go
+index a933b00f48..618fd99604 100644
+--- a/cmd/incusd/main_forknet.go
++++ b/cmd/incusd/main_forknet.go
+@@ -1378,33 +1378,29 @@ func (c *cmdForknet) disableIPv6Gateway(iface string) error {
+ }
+ 
+ func (c *cmdForknet) installDefaultRouteV4(iface string, gw net.IP) error {
+-	// List all IPv4 routes in the main table; we'll filter default routes (Dst == nil) locally.
+-	routes, err := (&ip.Route{
+-		Family: ip.FamilyV4,
+-		Table:  "main",
+-	}).List()
+-	if err != nil {
+-		return err
+-	}
+-
+ 	var currentOwnerIf string
+ 	var currentOwnerGw net.IP
+ 
+-	for _, r := range routes {
+-		// Only consider default routes (no destination)
+-		if r.Route != nil {
+-			continue
+-		}
+-
++	// Only go through the IPv4 default routes in the main table, the instance controls how many routes there are.
++	err := (&ip.Route{
++		Family: ip.FamilyV4,
++		Table:  "main",
++		Route:  &net.IPNet{IP: net.IPv4zero, Mask: net.CIDRMask(0, 32)},
++	}).ListIter(func(r ip.Route) bool {
+ 		// r.DevName may be empty if not resolvable; skip such entries
+ 		if r.DevName == "" {
+-			continue
++			return true
+ 		}
+ 
+ 		if currentOwnerIf == "" || r.DevName < currentOwnerIf {
+ 			currentOwnerIf = r.DevName
+ 			currentOwnerGw = r.Via
+ 		}
++
++		return true
++	})
++	if err != nil {
++		return err
+ 	}
+ 
+ 	// Decide based on lexical order.
+diff --git a/internal/server/ip/route.go b/internal/server/ip/route.go
+index 08d99ae415..1c0ddb39ec 100644
+--- a/internal/server/ip/route.go
++++ b/internal/server/ip/route.go
+@@ -291,11 +291,27 @@ func (r *Route) Replace() error {
+ 
+ // List lists matching routes.
+ func (r *Route) List() ([]Route, error) {
+-	route, err := r.netlinkRoute(routeQuery)
++	routes := []Route{}
++
++	err := r.ListIter(func(route Route) bool {
++		routes = append(routes, route)
++
++		return true
++	})
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
++	return routes, nil
++}
++
++// ListIter passes each matching route to the given function until it returns false, without keeping them.
++func (r *Route) ListIter(f func(route Route) (cont bool)) error {
++	route, err := r.netlinkRoute(routeQuery)
++	if err != nil {
++		return err
++	}
++
+ 	filterMask := routeFilterMask(route)
+ 
+ 	// If no device filter is desired, clear the OIF bit.
+@@ -303,14 +319,10 @@ func (r *Route) List() ([]Route, error) {
+ 		filterMask &^= netlink.RT_FILTER_OIF
+ 	}
+ 
+-	netlinkRoutes, err := netlink.RouteListFiltered(route.Family, route, filterMask)
+-	if err != nil {
+-		return nil, fmt.Errorf("Failed to list routes matching %+v: %w", route, err)
+-	}
++	// Only resolve each device once.
++	devNames := map[int]string{}
+ 
+-	routes := make([]Route, 0, len(netlinkRoutes))
+-
+-	for _, netlinkRoute := range netlinkRoutes {
++	err = netlink.RouteListFilteredIter(route.Family, route, filterMask, func(netlinkRoute netlink.Route) (cont bool) {
+ 		var table string
+ 
+ 		switch netlinkRoute.Table {
+@@ -327,13 +339,20 @@ func (r *Route) List() ([]Route, error) {
+ 		devName := r.DevName
+ 
+ 		if devName == "" && netlinkRoute.LinkIndex != 0 {
+-			lnk, err := netlink.LinkByIndex(netlinkRoute.LinkIndex)
+-			if err == nil {
+-				devName = lnk.Attrs().Name
++			var ok bool
++
++			devName, ok = devNames[netlinkRoute.LinkIndex]
++			if !ok {
++				lnk, err := netlink.LinkByIndex(netlinkRoute.LinkIndex)
++				if err == nil {
++					devName = lnk.Attrs().Name
++				}
++
++				devNames[netlinkRoute.LinkIndex] = devName
+ 			}
+ 		}
+ 
+-		routes = append(routes, Route{
++		return f(Route{
+ 			DevName: devName,
+ 			Route:   netlinkRoute.Dst,
+ 			Src:     netlinkRoute.Src,
+@@ -344,7 +363,10 @@ func (r *Route) List() ([]Route, error) {
+ 			Proto:   netlinkRoute.Protocol.String(),
+ 			Family:  Family(netlinkRoute.Family),
+ 		})
++	})
++	if err != nil {
++		return fmt.Errorf("Failed to list routes matching %+v: %w", route, err)
+ 	}
+ 
+-	return routes, nil
++	return nil
+ }

@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:22:38 -0500
+Subject: [PATCH] incusd/instance/lxc: Refuse device mounts without a target
+ path
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit ee24b0b93bab1a77b1f11e1d097dc82af01e43af)
+---
+ internal/server/instance/drivers/driver_lxc.go | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index a74bc46d98..b3ff0e2f86 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -2514,6 +2514,10 @@ func (d *lxc) startCommon() (string, []func() error, error) {
+ 			}
+ 
+ 			for _, mount := range runConf.Mounts {
++				if mount.TargetPath == "" {
++					return "", nil, fmt.Errorf("Failed to setup device mount %q: %w", dev.Name(), errors.New("Missing mount target path"))
++				}
++
+ 				if slices.Contains(mount.Opts, "propagation") && !liblxc.RuntimeLiblxcVersionAtLeast(liblxc.Version(), 3, 0, 0) {
+ 					return "", nil, fmt.Errorf("Failed to setup device mount %q: %w", dev.Name(), errors.New("liblxc 3.0 is required for mount propagation configuration"))
+ 				}
+@@ -2734,7 +2738,7 @@ func (d *lxc) startCommon() (string, []func() error, error) {
+ 		lxcMounts := []string{"/dev", "/proc", "/sys", "/sys/fs/cgroup"}
+ 		for _, mount := range cc.ConfigItem("lxc.mount.entry") {
+ 			fields := strings.Split(mount, " ")
+-			if len(fields) < 2 || fields[1][0] == '/' {
++			if len(fields) < 2 || fields[1] == "" || fields[1][0] == '/' {
+ 				continue
+ 			}
+ 

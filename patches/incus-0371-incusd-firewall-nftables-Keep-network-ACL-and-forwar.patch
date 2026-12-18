@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:39:33 -0500
+Subject: [PATCH] incusd/firewall/nftables: Keep network ACL and forwarding
+ chains in place on re-setup
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The chains are now replaced atomically rather than removed first.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 920a9fa1033a215a83d73fb44582533e626c8d8f)
+---
+ .../firewall/drivers/drivers_nftables.go      | 43 ++++++++++++++++---
+ .../drivers/drivers_nftables_templates.go     |  2 +-
+ 2 files changed, 39 insertions(+), 6 deletions(-)
+
+diff --git a/internal/server/firewall/drivers/drivers_nftables.go b/internal/server/firewall/drivers/drivers_nftables.go
+index 3db1ec5f7c..3ec5858024 100644
+--- a/internal/server/firewall/drivers/drivers_nftables.go
++++ b/internal/server/firewall/drivers/drivers_nftables.go
+@@ -32,6 +32,9 @@ const (
+ // to contain underscores (where as instance name is not).
+ const nftablesChainSeparator = "."
+ 
++// nftablesNetACLChains are the network chains used by ACL rules, in the order they can be removed.
++var nftablesNetACLChains = []string{"aclin", "aclout", "aclfwd", "acl"}
++
+ // Nftables is an implementation of Incus firewall using nftables.
+ type Nftables struct{}
+ 
+@@ -164,7 +167,20 @@ func (d Nftables) networkSetupForwardingPolicy(networkName string, ip4Allow *boo
+ 		tplFields["ip6Action"] = ip6Action
+ 	}
+ 
+-	err := d.applyNftConfig(nftablesNetForwardingPolicy, tplFields)
++	// Replace any existing chain in the same transaction so the network is never left without its policy.
++	existingChains, err := d.findChains([]string{"inet", "ip", "ip6"}, networkName, "fwd")
++	if err != nil {
++		return err
++	}
++
++	preamble := []string{}
++	for _, chain := range existingChains {
++		preamble = append(preamble, fmt.Sprintf("flush chain %s %s %s", chain.Family, nftablesNamespace, chain.Name), fmt.Sprintf("delete chain %s %s %s", chain.Family, nftablesNamespace, chain.Name))
++	}
++
++	tplFields["preamble"] = preamble
++
++	err = d.applyNftConfig(nftablesNetForwardingPolicy, tplFields)
+ 	if err != nil {
+ 		return fmt.Errorf("Failed adding forwarding policy rules for network %q (%s): %w", networkName, tplFields["family"], err)
+ 	}
+@@ -263,6 +279,12 @@ func (d Nftables) NetworkSetup(networkName string, opts Opts) error {
+ 		if err != nil {
+ 			return err
+ 		}
++	} else {
++		// Remove the ACL chains that NetworkClear kept in place.
++		err := d.removeChains([]string{"inet"}, networkName, nftablesNetACLChains...)
++		if err != nil {
++			return fmt.Errorf("Failed clearing ACL rules for network %q: %w", networkName, err)
++		}
+ 	}
+ 
+ 	// Add the network to the managed bridges set, traffic between those isn't NAT-ed.
+@@ -313,21 +335,32 @@ func (d Nftables) NetworkSetup(networkName string, opts Opts) error {
+ 		if err != nil {
+ 			return err
+ 		}
++	} else {
++		// Remove the forwarding policy chain that NetworkClear kept in place.
++		err := d.removeChains([]string{"inet", "ip", "ip6"}, networkName, "fwd")
++		if err != nil {
++			return fmt.Errorf("Failed clearing forwarding policy rules for network %q: %w", networkName, err)
++		}
+ 	}
+ 
+ 	return nil
+ }
+ 
+ // NetworkClear removes the Incus network related chains and address sets.
+-// The delete and ipeVersions arguments have no effect for nftables driver.
+-func (d Nftables) NetworkClear(networkName string, _ bool, _ []uint) error {
++// The ipVersions argument has no effect for nftables driver.
++func (d Nftables) NetworkClear(networkName string, remove bool, _ []uint) error {
+ 	removeChains := []string{
+-		"fwd", "pstrt", "in", "out", // Chains used for network operation rules.
+-		"aclin", "aclout", "aclfwd", "acl", // Chains used by ACL rules.
++		"pstrt", "in", "out", // Chains used for network operation rules.
+ 		"fwdprert", "fwdout", "fwdpstrt", // Chains used by Address Forward rules.
+ 		"egress", // Chains added for limits.priority option
+ 	}
+ 
++	// Only remove the chains restricting traffic when asked to, NetworkSetup otherwise replaces them in place.
++	if remove {
++		removeChains = append(removeChains, "fwd")
++		removeChains = append(removeChains, nftablesNetACLChains...)
++	}
++
+ 	// Remove chains created by network rules.
+ 	// Remove from ip and ip6 tables to ensure cleanup for instances started before we moved to inet table
+ 	err := d.removeChains([]string{"inet", "ip", "ip6", "netdev"}, networkName, removeChains...)
+diff --git a/internal/server/firewall/drivers/drivers_nftables_templates.go b/internal/server/firewall/drivers/drivers_nftables_templates.go
+index 7b5423d50b..43d56a2469 100644
+--- a/internal/server/firewall/drivers/drivers_nftables_templates.go
++++ b/internal/server/firewall/drivers/drivers_nftables_templates.go
+@@ -134,13 +134,13 @@ table {{.family}} {{.namespace}} {
+ }
+ `))
+ 
++// nftablesNetACLSetup doesn't flush the acl chain, nftablesNetACLRules replaces its rules atomically.
+ var nftablesNetACLSetup = template.Must(template.New("nftablesNetACLSetup").Parse(`
+ add table {{.family}} {{.namespace}}
+ add chain {{.family}} {{.namespace}} acl{{.chainSeparator}}{{.networkName}}
+ add chain {{.family}} {{.namespace}} aclin{{.chainSeparator}}{{.networkName}} {type filter hook input priority filter; policy accept;}
+ add chain {{.family}} {{.namespace}} aclout{{.chainSeparator}}{{.networkName}} {type filter hook output priority filter; policy accept;}
+ add chain {{.family}} {{.namespace}} aclfwd{{.chainSeparator}}{{.networkName}} {type filter hook forward priority filter; policy accept;}
+-flush chain {{.family}} {{.namespace}} acl{{.chainSeparator}}{{.networkName}}
+ flush chain {{.family}} {{.namespace}} aclin{{.chainSeparator}}{{.networkName}}
+ flush chain {{.family}} {{.namespace}} aclout{{.chainSeparator}}{{.networkName}}
+ flush chain {{.family}} {{.namespace}} aclfwd{{.chainSeparator}}{{.networkName}}

@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:42:11 -0500
+Subject: [PATCH] incusd/device: Check the instance still has the device on
+ hotplug events
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit e6338a475e87b97be427d991e1f14c6cc03cb8b5)
+---
+ internal/server/device/device_utils_instance.go | 16 ++++++++++++++++
+ internal/server/device/unix_common.go           |  8 ++++++++
+ internal/server/device/unix_hotplug.go          |  8 ++++++++
+ internal/server/device/usb.go                   | 10 ++++++++++
+ 4 files changed, 42 insertions(+)
+
+diff --git a/internal/server/device/device_utils_instance.go b/internal/server/device/device_utils_instance.go
+index cf70e80bfd..0fdc6b828e 100644
+--- a/internal/server/device/device_utils_instance.go
++++ b/internal/server/device/device_utils_instance.go
+@@ -1,11 +1,13 @@
+ package device
+ 
+ import (
++	"errors"
+ 	"path/filepath"
+ 	"slices"
+ 
+ 	"github.com/lxc/incus/v7/internal/server/instance"
+ 	"github.com/lxc/incus/v7/internal/server/instance/instancetype"
++	"github.com/lxc/incus/v7/internal/server/state"
+ 	"github.com/lxc/incus/v7/shared/util"
+ )
+ 
+@@ -20,6 +22,20 @@ func instanceSupported(instType instancetype.Type, supportedTypes ...instancetyp
+ 	return slices.Contains(supportedTypes, instType)
+ }
+ 
++// instanceCheckDevice checks that the instance currently has a device of that name and type.
++func instanceCheckDevice(s *state.State, projectName string, instanceName string, deviceName string, devType string) error {
++	inst, err := instance.LoadByProjectAndName(s, projectName, instanceName)
++	if err != nil {
++		return err
++	}
++
++	if inst.ExpandedDevices()[deviceName]["type"] != devType {
++		return errors.New("Instance no longer has the device")
++	}
++
++	return nil
++}
++
+ // instanceIsOCI reports whether the instance is an OCI application container.
+ func instanceIsOCI(inst instance.Instance) bool {
+ 	if inst == nil {
+diff --git a/internal/server/device/unix_common.go b/internal/server/device/unix_common.go
+index dc0f74cc3f..3c8ae9c171 100644
+--- a/internal/server/device/unix_common.go
++++ b/internal/server/device/unix_common.go
+@@ -175,6 +175,8 @@ func (d *unixCommon) Register() error {
+ 	// Extract variables needed to run the event hook so that the reference to this device
+ 	// struct is not needed to be kept in memory.
+ 	devicesPath := d.inst.DevicesPath()
++	projectName := d.inst.Project().Name
++	instanceName := d.inst.Name()
+ 	devConfig := d.config
+ 	deviceName := d.name
+ 	state := d.state
+@@ -217,6 +219,12 @@ func (d *unixCommon) Register() error {
+ 				return nil, fmt.Errorf("Path specified is not a %s device", d.config["type"])
+ 			}
+ 
++			// A handler can outlive its device, so check that the instance still has it before adding anything.
++			err = instanceCheckDevice(state, projectName, instanceName, deviceName, devConfig["type"])
++			if err != nil {
++				return nil, err
++			}
++
+ 			err = unixDeviceSetup(state, devicesPath, "unix", deviceName, devConfig, true, &runConf)
+ 			if err != nil {
+ 				return nil, err
+diff --git a/internal/server/device/unix_hotplug.go b/internal/server/device/unix_hotplug.go
+index f5aceea019..a67a55ff0e 100644
+--- a/internal/server/device/unix_hotplug.go
++++ b/internal/server/device/unix_hotplug.go
+@@ -125,6 +125,8 @@ func (d *unixHotplug) Register() error {
+ 	// Extract variables needed to run the event hook so that the reference to this device
+ 	// struct is not needed to be kept in memory.
+ 	devicesPath := d.inst.DevicesPath()
++	projectName := d.inst.Project().Name
++	instanceName := d.inst.Name()
+ 	devConfig := d.config
+ 	deviceName := d.name
+ 	state := d.state
+@@ -139,6 +141,12 @@ func (d *unixHotplug) Register() error {
+ 				return nil, nil
+ 			}
+ 
++			// A handler can outlive its device, so check that the instance still has it before adding anything.
++			err := instanceCheckDevice(state, projectName, instanceName, deviceName, devConfig["type"])
++			if err != nil {
++				return nil, err
++			}
++
+ 			if e.Subsystem == "block" {
+ 				err := unixDeviceSetupBlockNum(state, devicesPath, "unix", deviceName, devConfig, e.Major, e.Minor, e.Path, false, &runConf)
+ 				if err != nil {
+diff --git a/internal/server/device/usb.go b/internal/server/device/usb.go
+index 20523ee839..62a64cc1d3 100644
+--- a/internal/server/device/usb.go
++++ b/internal/server/device/usb.go
+@@ -146,6 +146,8 @@ func (d *usb) Register() error {
+ 	// Extract variables needed to run the event hook so that the reference to this device
+ 	// struct is not needed to be kept in memory.
+ 	devicesPath := d.inst.DevicesPath()
++	projectName := d.inst.Project().Name
++	instanceName := d.inst.Name()
+ 	devConfig := d.config
+ 	deviceName := d.name
+ 	state := d.state
+@@ -156,6 +158,14 @@ func (d *usb) Register() error {
+ 			return nil, nil
+ 		}
+ 
++		// A handler can outlive its device, so check that the instance still has it before adding anything.
++		if e.Action != "remove" {
++			err := instanceCheckDevice(state, projectName, instanceName, deviceName, devConfig["type"])
++			if err != nil {
++				return nil, err
++			}
++		}
++
+ 		runConf := deviceConfig.RunConfig{}
+ 
+ 		switch e.Action {

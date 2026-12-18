@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:24:35 -0500
+Subject: [PATCH] incusd/instance: Limit the OCI config to 1MiB
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit d59e3f8fc4db7715eec5e800136d5083207d9042)
+---
+ internal/server/instance/oci.go | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/internal/server/instance/oci.go b/internal/server/instance/oci.go
+index 3f2f42600b..32fb1239c9 100644
+--- a/internal/server/instance/oci.go
++++ b/internal/server/instance/oci.go
+@@ -13,6 +13,9 @@ import (
+ 	ociSpecs "github.com/opencontainers/runtime-spec/specs-go"
+ )
+ 
++// ociConfigMaxSize bounds the config.json of an OCI image, as its content gets copied to the instance config.
++const ociConfigMaxSize = 1024 * 1024
++
+ // OCISpec returns the parsed OCI config of an instance, nil when it's not an application container.
+ func OCISpec(instPath string) (*ociSpecs.Spec, error) {
+ 	f, err := os.Open(filepath.Join(instPath, "config.json"))
+@@ -31,11 +34,11 @@ func OCISpec(instPath string) (*ociSpecs.Spec, error) {
+ 		return nil, err
+ 	}
+ 
+-	if !fi.Mode().IsRegular() || fi.Size() > FileMaxSize {
++	if !fi.Mode().IsRegular() || fi.Size() > ociConfigMaxSize {
+ 		return nil, errors.New("Invalid OCI config file")
+ 	}
+ 
+-	data, err := io.ReadAll(io.LimitReader(f, FileMaxSize))
++	data, err := io.ReadAll(io.LimitReader(f, ociConfigMaxSize))
+ 	if err != nil {
+ 		return nil, err
+ 	}

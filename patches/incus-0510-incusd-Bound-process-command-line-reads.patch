@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:31:40 -0500
+Subject: [PATCH] incusd: Bound process command line reads
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 8476bed9d17c166b2ccaa8cf37339d8681584777)
+---
+ cmd/incusd/dev_incus.go                       | 10 +---------
+ cmd/incusd/devices.go                         |  2 +-
+ internal/linux/process.go                     | 19 +++++++++++++++++++
+ .../server/instance/drivers/driver_lxc.go     |  2 +-
+ .../server/instance/drivers/driver_qemu.go    |  3 +--
+ .../storage/drivers/driver_ceph_utils.go      |  2 +-
+ 6 files changed, 24 insertions(+), 14 deletions(-)
+ create mode 100644 internal/linux/process.go
+
+diff --git a/cmd/incusd/dev_incus.go b/cmd/incusd/dev_incus.go
+index 05d0a63690..e4f65f6ab0 100644
+--- a/cmd/incusd/dev_incus.go
++++ b/cmd/incusd/dev_incus.go
+@@ -4,7 +4,6 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
+-	"io"
+ 	"net"
+ 	"net/http"
+ 	"os"
+@@ -499,14 +498,7 @@ func containerNameFromCgroup(content string) (string, bool) {
+ 
+ // readCmdline reads the start of a process command line, which the process itself controls.
+ func readCmdline(pid int32) ([]byte, error) {
+-	f, err := os.Open(fmt.Sprintf("/proc/%d/cmdline", pid))
+-	if err != nil {
+-		return nil, err
+-	}
+-
+-	defer func() { _ = f.Close() }()
+-
+-	return io.ReadAll(io.LimitReader(f, 16*1024))
++	return linux.GetProcessCmdline(int(pid))
+ }
+ 
+ // statusInOwnPIDNamespace checks whether a /proc/<pid>/status content is that of a process in our own PID namespace.
+diff --git a/cmd/incusd/devices.go b/cmd/incusd/devices.go
+index 6f9f5f47ca..73519ab137 100644
+--- a/cmd/incusd/devices.go
++++ b/cmd/incusd/devices.go
+@@ -723,7 +723,7 @@ func cleanupOrphanedProxyHelpers(instances []instance.Instance) {
+ 			// Verify the PID still belongs to a forkproxy helper before
+ 			// signalling it, otherwise PID reuse could result in killing
+ 			// an unrelated process.
+-			cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", p.PID))
++			cmdline, err := linux.GetProcessCmdline(int(p.PID))
+ 			if err != nil || !bytes.Contains(cmdline, []byte("forkproxy")) {
+ 				_ = os.Remove(pidPath)
+ 				continue
+diff --git a/internal/linux/process.go b/internal/linux/process.go
+new file mode 100644
+index 0000000000..0f2b2cc807
+--- /dev/null
++++ b/internal/linux/process.go
+@@ -0,0 +1,19 @@
++package linux
++
++import (
++	"fmt"
++	"io"
++	"os"
++)
++
++// GetProcessCmdline returns the first 16KiB of a process command line (its length is up to the process).
++func GetProcessCmdline(pid int) ([]byte, error) {
++	f, err := os.Open(fmt.Sprintf("/proc/%d/cmdline", pid))
++	if err != nil {
++		return nil, err
++	}
++
++	defer func() { _ = f.Close() }()
++
++	return io.ReadAll(io.LimitReader(f, 16*1024))
++}
+diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
+index 75d47497b1..c3aaa0b01d 100644
+--- a/internal/server/instance/drivers/driver_lxc.go
++++ b/internal/server/instance/drivers/driver_lxc.go
+@@ -3791,7 +3791,7 @@ func (d *lxc) stopDHCPClient() {
+ 	defer func() { _ = pidFd.Close() }()
+ 
+ 	// Guard against PID reuse and a planted PID file, the helper names the instance's network path.
+-	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", dhcpPID))
++	cmdline, err := linux.GetProcessCmdline(dhcpPID)
+ 	if err != nil || !strings.Contains(string(cmdline), networkPath) || (!strings.HasPrefix(string(cmdline), "[incus dhcp]") && !strings.Contains(string(cmdline), "forknet\x00dhcp")) {
+ 		return
+ 	}
+diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
+index 09a191fcc9..0c6abda8fd 100644
+--- a/internal/server/instance/drivers/driver_qemu.go
++++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -6901,8 +6901,7 @@ func (d *qemu) pid() (int, error) {
+ 		return -1, err
+ 	}
+ 
+-	cmdLineProcFilePath := fmt.Sprintf("/proc/%d/cmdline", pid)
+-	cmdLine, err := os.ReadFile(cmdLineProcFilePath)
++	cmdLine, err := linux.GetProcessCmdline(pid)
+ 	if err != nil {
+ 		return 0, nil // Process has gone.
+ 	}
+diff --git a/internal/server/storage/drivers/driver_ceph_utils.go b/internal/server/storage/drivers/driver_ceph_utils.go
+index 953490f928..50fe4c561a 100644
+--- a/internal/server/storage/drivers/driver_ceph_utils.go
++++ b/internal/server/storage/drivers/driver_ceph_utils.go
+@@ -1380,7 +1380,7 @@ func (d *ceph) rbdNbdMappedDevPaths(imageSpec string) ([]string, error) {
+ 		}
+ 
+ 		// Check that the device is served by qemu-nbd for our image.
+-		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
++		cmdline, err := linux.GetProcessCmdline(pid)
+ 		if err != nil {
+ 			continue
+ 		}

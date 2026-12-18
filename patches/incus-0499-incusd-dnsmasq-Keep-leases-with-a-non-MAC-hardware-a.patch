@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:21:27 -0500
+Subject: [PATCH] incusd/dnsmasq: Keep leases with a non-MAC hardware address
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4025260000a34c3102c719c9bc5c488d67f4cd6b)
+---
+ internal/server/dnsmasq/dnsmasq.go      |  7 ++-----
+ internal/server/dnsmasq/dnsmasq_test.go | 26 +++++++++++++++++++++++++
+ 2 files changed, 28 insertions(+), 5 deletions(-)
+
+diff --git a/internal/server/dnsmasq/dnsmasq.go b/internal/server/dnsmasq/dnsmasq.go
+index 571a489e53..8263916085 100644
+--- a/internal/server/dnsmasq/dnsmasq.go
++++ b/internal/server/dnsmasq/dnsmasq.go
+@@ -236,11 +236,8 @@ func DHCPAllAllocations(network string) (map[[4]byte]DHCPAllocation, map[[16]byt
+ 					IP: IP.To16(),
+ 				}
+ 			} else {
+-				// MAC only available in IPv4 leases.
+-				MAC, err := net.ParseMAC(fields[1])
+-				if err != nil {
+-					return nil, nil, err
+-				}
++				// MAC only available in IPv4 leases, left unset if the client sent something else.
++				MAC, _ := net.ParseMAC(fields[1])
+ 
+ 				var IPKey [4]byte
+ 				copy(IPKey[:], IP.To4())
+diff --git a/internal/server/dnsmasq/dnsmasq_test.go b/internal/server/dnsmasq/dnsmasq_test.go
+index 55adb8e8e0..abeb3bd13a 100644
+--- a/internal/server/dnsmasq/dnsmasq_test.go
++++ b/internal/server/dnsmasq/dnsmasq_test.go
+@@ -36,3 +36,29 @@ func TestDHCPAllAllocationsLongLease(t *testing.T) {
+ 	assert.Contains(t, IPv4s, [4]byte{10, 0, 0, 2})
+ 	assert.Len(t, IPv6s, 1)
+ }
++
++func Test_DHCPAllAllocations(t *testing.T) {
++	dir := t.TempDir()
++	t.Setenv("INCUS_DIR", dir)
++
++	networkDir := filepath.Join(dir, "networks", "br0")
++	require.NoError(t, os.MkdirAll(filepath.Join(networkDir, "dnsmasq.hosts"), 0o700))
++
++	// DHCP clients choose the length and type of their hardware address.
++	leases := "1792012953 10:66:6a:11:22:33 10.77.0.100 c1 *\n" +
++		"1792012953 aa:bb 10.77.0.101 * *\n" +
++		"1792012953 06-10:66:6a:11:22:33 10.77.0.102 * *\n"
++
++	require.NoError(t, os.WriteFile(filepath.Join(networkDir, "dnsmasq.leases"), []byte(leases), 0o600))
++
++	IPv4s, _, err := DHCPAllAllocations("br0")
++	require.NoError(t, err)
++	assert.Equal(t, "10:66:6a:11:22:33", IPv4s[[4]byte{10, 77, 0, 100}].MAC.String())
++
++	// Other hardware addresses still mark the IP as used.
++	for _, IPKey := range [][4]byte{{10, 77, 0, 101}, {10, 77, 0, 102}} {
++		allocation, found := IPv4s[IPKey]
++		require.True(t, found)
++		assert.Nil(t, allocation.MAC)
++	}
++}

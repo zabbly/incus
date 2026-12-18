@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:37:39 -0500
+Subject: [PATCH] incusd: Use a per-request file in the run directory for VM
+ screenshots
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit df21e6331b61867b54f26bddcf0f22f80d210a84)
+---
+ cmd/incusd/instance_console.go                    | 10 ++++------
+ internal/server/apparmor/instance.go              |  1 +
+ internal/server/apparmor/instance_qemu.profile.go |  2 +-
+ 3 files changed, 6 insertions(+), 7 deletions(-)
+
+diff --git a/cmd/incusd/instance_console.go b/cmd/incusd/instance_console.go
+index 1e2a13e318..c7541dbf35 100644
+--- a/cmd/incusd/instance_console.go
++++ b/cmd/incusd/instance_console.go
+@@ -763,12 +763,8 @@ func instanceConsoleLogGet(d *Daemon, r *http.Request) response.Response {
+ 
+ 		var headers map[string]string
+ 		if consoleLogType == "vga" {
+-			screenShotPath := fmt.Sprintf("/tmp/incus_screenshot_%d", inst.ID())
+-
+-			// Delete then create the path with O_EXCL to ensure that we are the creator of the path.
+-			// Any attempt at racing with us will cause in a (already exists) failure.
+-			_ = os.Remove(screenShotPath)
+-			screenshotFile, err := os.OpenFile(screenShotPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
++			// QEMU opens the file by path, so use a per-request name in a directory only root can write to.
++			screenshotFile, err := os.CreateTemp(internalUtil.RunPath(), fmt.Sprintf("screenshot_%d_*", inst.ID()))
+ 			if err != nil {
+ 				return response.SmartError(fmt.Errorf("Couldn't create screenshot file: %w", err))
+ 			}
+@@ -780,11 +776,13 @@ func instanceConsoleLogGet(d *Daemon, r *http.Request) response.Response {
+ 
+ 			err = v.ConsoleScreenshot(screenshotFile)
+ 			if err != nil {
++				ent.Cleanup()
+ 				return response.SmartError(err)
+ 			}
+ 
+ 			fileInfo, err := screenshotFile.Stat()
+ 			if err != nil {
++				ent.Cleanup()
+ 				return response.SmartError(fmt.Errorf("Couldn't stat screenshot file for filesize: %w", err))
+ 			}
+ 
+diff --git a/internal/server/apparmor/instance.go b/internal/server/apparmor/instance.go
+index b4d6100719..2902f6d95e 100644
+--- a/internal/server/apparmor/instance.go
++++ b/internal/server/apparmor/instance.go
+@@ -288,6 +288,7 @@ func instanceProfile(sysOS *sys.OS, inst instance, extraBinaries []string) (stri
+ 			"libraryPath":      libraryPaths(),
+ 			"logPath":          logPath,
+ 			"runPath":          inst.RunPath(),
++			"runDir":           internalUtil.RunPath(),
+ 			"id":               inst.ID(),
+ 			"name":             InstanceProfileName(inst),
+ 			"path":             path,
+diff --git a/internal/server/apparmor/instance_qemu.profile.go b/internal/server/apparmor/instance_qemu.profile.go
+index 81461002cf..4a6f984162 100644
+--- a/internal/server/apparmor/instance_qemu.profile.go
++++ b/internal/server/apparmor/instance_qemu.profile.go
+@@ -89,7 +89,7 @@ profile "{{ .name }}" flags=(attach_disconnected,mediate_deleted) {
+   {{ .runPath }}/** rwk,
+   {{ .path }}/** rwk,
+   {{ .devicesPath }}/** rwk,
+-  /tmp/incus_screenshot_{{ .id }} rwk,
++  {{ .runDir }}/screenshot_{{ .id }}_* rwk,
+ 
+   # Needed for the fork sub-commands
+   {{ .exePath }} mr,

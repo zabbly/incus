@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:04:24 -0500
+Subject: [PATCH] incusd/network/ovn: Restore the target's pending peer when
+ peer creation fails
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 61bb9d63961ca18fa1bacd194bf9a0e407e6d9d3)
+---
+ internal/server/network/driver_ovn.go | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index aa798d08fb..8384cd7fa2 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -9300,6 +9300,7 @@ func (n *ovn) PeerCreate(peer api.NetworkPeersPost) error {
+ 
+ 	var peerID int64
+ 	var mutualExists bool
++	var mutualPeer dbCluster.NetworkPeer
+ 
+ 	err = n.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error { // Create peer DB record.
+ 		record := dbCluster.NetworkPeer{
+@@ -9346,6 +9347,9 @@ func (n *ovn) PeerCreate(peer api.NetworkPeersPost) error {
+ 			}
+ 
+ 			if len(peers) == 1 {
++				// Keep the pending target peer so it can be restored on failure.
++				mutualPeer = peers[0]
++
+ 				// Update the target peer.
+ 				peer := peers[0]
+ 
+@@ -9409,6 +9413,14 @@ func (n *ovn) PeerCreate(peer api.NetworkPeersPost) error {
+ 
+ 	reverter.Add(func() {
+ 		_ = n.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
++			// Put the target peer back to pending.
++			if mutualExists {
++				err := dbCluster.UpdateNetworkPeer(ctx, tx.Tx(), mutualPeer.NetworkID, mutualPeer.Name, mutualPeer)
++				if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) && !errors.Is(err, dbCluster.ErrNotFound) {
++					return err
++				}
++			}
++
+ 			err := dbCluster.DeleteNetworkPeer(ctx, tx.Tx(), n.ID(), peerID)
+ 			if errors.Is(err, dbCluster.ErrNotFound) {
+ 				return nil

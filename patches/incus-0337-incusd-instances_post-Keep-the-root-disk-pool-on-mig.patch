@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:40:46 -0500
+Subject: [PATCH] incusd/instances_post: Keep the root disk pool on migration
+ refresh
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 9a9cc1d5d009c3e62c86c38ea5e3df1b517bf186)
+---
+ cmd/incusd/instances_post.go | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/cmd/incusd/instances_post.go b/cmd/incusd/instances_post.go
+index 2bfdbca393..5feab6ed46 100644
+--- a/cmd/incusd/instances_post.go
++++ b/cmd/incusd/instances_post.go
+@@ -577,8 +577,8 @@ func createFromMigration(ctx context.Context, s *state.State, r *http.Request, p
+ 					devs[rootDevKey] = inst.ExpandedDevices().CloneNative()[rootDevKey]
+ 				}
+ 
+-				// Apply the override.
+-				if devs[rootDevKey]["pool"] != storagePool {
++				// Apply the override, a refresh leaves the volume on its current pool.
++				if !migrationArgs.Refresh && devs[rootDevKey]["pool"] != storagePool {
+ 					devs[rootDevKey]["pool"] = storagePool
+ 					updateNeeded = true
+ 				}

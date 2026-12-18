@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:48:02 -0500
+Subject: [PATCH] incusd/network: Treat peers named in egress ACL rules as in
+ use
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 03868586f5f12966b20f432bcde90aedd8ff1cb0)
+---
+ internal/server/network/driver_common.go | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/internal/server/network/driver_common.go b/internal/server/network/driver_common.go
+index 016a67b343..ce7028204f 100644
+--- a/internal/server/network/driver_common.go
++++ b/internal/server/network/driver_common.go
+@@ -1649,7 +1649,9 @@ func (n *common) peerUsedBy(peerName string, firstOnly bool) ([]string, error) {
+ 
+ 	rulesUsePeer := func(rules []api.NetworkACLRule) bool {
+ 		for _, rule := range rules {
+-			for _, subject := range util.SplitNTrimSpace(rule.Source, ",", -1, true) {
++			// Peers are named in the source of ingress rules and the destination of egress rules.
++			subjects := append(util.SplitNTrimSpace(rule.Source, ",", -1, true), util.SplitNTrimSpace(rule.Destination, ",", -1, true)...)
++			for _, subject := range subjects {
+ 				if !strings.HasPrefix(subject, "@") {
+ 					continue
+ 				}

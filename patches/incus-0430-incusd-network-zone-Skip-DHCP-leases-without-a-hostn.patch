@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:55:54 -0500
+Subject: [PATCH] incusd/network/zone: Skip DHCP leases without a hostname
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 4bc00c8a873bc9347f860c051046e78ab9e6dca2)
+---
+ internal/server/network/zone/zone.go | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/internal/server/network/zone/zone.go b/internal/server/network/zone/zone.go
+index 108ddc9896..7c291742ac 100644
+--- a/internal/server/network/zone/zone.go
++++ b/internal/server/network/zone/zone.go
+@@ -580,6 +580,11 @@ func (d *zone) Content() (*strings.Builder, error) {
+ 
+ 						// Convert leases to usable PTR records.
+ 						for _, lease := range leases {
++							// Skip leases without a hostname (recorded as "*" by dnsmasq).
++							if lease.Hostname == "" || lease.Hostname == "*" {
++								continue
++							}
++
+ 							ip := net.ParseIP(lease.Address)
+ 
+ 							// Get the record.
+@@ -600,6 +605,11 @@ func (d *zone) Content() (*strings.Builder, error) {
+ 
+ 					// Convert leases to usable records.
+ 					for _, lease := range leases {
++						// Skip leases without a hostname (recorded as "*" by dnsmasq).
++						if lease.Hostname == "" || lease.Hostname == "*" {
++							continue
++						}
++
+ 						ip := net.ParseIP(lease.Address)
+ 
+ 						// Get the record.

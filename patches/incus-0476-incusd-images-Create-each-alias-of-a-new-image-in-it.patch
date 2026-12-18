@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:23:51 -0500
+Subject: [PATCH] incusd/images: Create each alias of a new image in its own
+ transaction
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 202c58a576bc1ee39696a62cc54fa87419dd157b)
+---
+ cmd/incusd/images.go | 36 +++++++++++++++++++++---------------
+ 1 file changed, 21 insertions(+), 15 deletions(-)
+
+diff --git a/cmd/incusd/images.go b/cmd/incusd/images.go
+index d9ff71a279..f316451b6d 100644
+--- a/cmd/incusd/images.go
++++ b/cmd/incusd/images.go
+@@ -1549,13 +1549,19 @@ func imagesPost(d *Daemon, r *http.Request) response.Response {
+ 			}
+ 		}
+ 
++		var imgID int
++
+ 		err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+-			imgID, _, err := tx.GetImageByFingerprintPrefix(ctx, info.Fingerprint, dbCluster.ImageFilter{Project: &projectName})
+-			if err != nil {
+-				return fmt.Errorf("Fetch image %q: %w", info.Fingerprint, err)
+-			}
++			imgID, _, err = tx.GetImageByFingerprintPrefix(ctx, info.Fingerprint, dbCluster.ImageFilter{Project: &projectName})
++			return err
++		})
++		if err != nil {
++			return fmt.Errorf("Fetch image %q: %w", info.Fingerprint, err)
++		}
+ 
+-			for _, alias := range req.Aliases {
++		// Use one transaction per alias so that a long list doesn't hold the database.
++		for _, alias := range req.Aliases {
++			err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+ 				_, _, err := tx.GetImageAlias(ctx, projectName, alias.Name, true)
+ 				if !response.IsNotFoundError(err) {
+ 					if err != nil {
+@@ -1570,19 +1576,19 @@ func imagesPost(d *Daemon, r *http.Request) response.Response {
+ 					return fmt.Errorf("Add new image alias to the database: %w", err)
+ 				}
+ 
+-				// Add the image alias to the authorizer.
+-				err = s.Authorizer.AddImageAlias(ctx, projectName, alias.Name)
+-				if err != nil {
+-					logger.Error("Failed to add image alias to authorizer", logger.Ctx{"name": alias.Name, "project": projectName, "error": err})
+-				}
++				return nil
++			})
++			if err != nil {
++				return err
++			}
+ 
+-				s.Events.SendLifecycle(projectName, lifecycle.ImageAliasCreated.Event(alias.Name, projectName, op.Requestor(), logger.Ctx{"target": info.Fingerprint}))
++			// Add the image alias to the authorizer.
++			err = s.Authorizer.AddImageAlias(s.ShutdownCtx, projectName, alias.Name)
++			if err != nil {
++				logger.Error("Failed to add image alias to authorizer", logger.Ctx{"name": alias.Name, "project": projectName, "error": err})
+ 			}
+ 
+-			return nil
+-		})
+-		if err != nil {
+-			return err
++			s.Events.SendLifecycle(projectName, lifecycle.ImageAliasCreated.Event(alias.Name, projectName, op.Requestor(), logger.Ctx{"target": info.Fingerprint}))
+ 		}
+ 
+ 		// Sync the images between each node in the cluster on demand

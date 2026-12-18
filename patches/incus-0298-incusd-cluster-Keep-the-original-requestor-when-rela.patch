@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:28:23 -0500
+Subject: [PATCH] incusd/cluster: Keep the original requestor when relaying to
+ a further member
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 279621dab2f17caa1a116b3b53ff9987f405589b)
+---
+ internal/server/cluster/connect.go | 32 ++++++++++++++++++++++--------
+ 1 file changed, 24 insertions(+), 8 deletions(-)
+
+diff --git a/internal/server/cluster/connect.go b/internal/server/cluster/connect.go
+index 98af00f92a..8d1333391f 100644
+--- a/internal/server/cluster/connect.go
++++ b/internal/server/cluster/connect.go
+@@ -64,24 +64,40 @@ func Connect(address string, networkCert *localtls.CertInfo, serverCert *localtl
+ 		if r != nil {
+ 			ctx := r.Context()
+ 
+-			// Only a cluster member may relay requestor details; drop any copied from a client request.
+-			if ctx.Value(request.CtxProtocol) != "cluster" {
+-				for _, header := range request.ForwardedHeaders {
+-					req.Header.Del(header)
++			// Requestor details are always rebuilt, drop any copied from the request.
++			for _, header := range request.ForwardedHeaders {
++				req.Header.Del(header)
++			}
++
++			usernameKey := request.CtxUsername
++			protocolKey := request.CtxProtocol
++			claimsKey := request.CtxClaims
++			remoteAddr := r.RemoteAddr
++
++			// Keep the original requestor if the request was itself relayed by another member.
++			forwardedProtocol, ok := ctx.Value(request.CtxForwardedProtocol).(string)
++			if ok && forwardedProtocol != "" && ctx.Value(request.CtxProtocol) == "cluster" {
++				usernameKey = request.CtxForwardedUsername
++				protocolKey = request.CtxForwardedProtocol
++				claimsKey = request.CtxForwardedClaims
++
++				remoteAddr, ok = ctx.Value(request.CtxForwardedAddress).(string)
++				if !ok {
++					remoteAddr = ""
+ 				}
+ 			}
+ 
+-			val, ok := ctx.Value(request.CtxUsername).(string)
++			val, ok := ctx.Value(usernameKey).(string)
+ 			if ok {
+ 				req.Header.Add(request.HeaderForwardedUsername, val)
+ 			}
+ 
+-			val, ok = ctx.Value(request.CtxProtocol).(string)
++			val, ok = ctx.Value(protocolKey).(string)
+ 			if ok {
+ 				req.Header.Add(request.HeaderForwardedProtocol, val)
+ 			}
+ 
+-			claims, ok := ctx.Value(request.CtxClaims).(map[string]any)
++			claims, ok := ctx.Value(claimsKey).(map[string]any)
+ 			if ok && len(claims) > 0 {
+ 				encoded, err := json.Marshal(claims)
+ 				if err == nil {
+@@ -89,7 +105,7 @@ func Connect(address string, networkCert *localtls.CertInfo, serverCert *localtl
+ 				}
+ 			}
+ 
+-			req.Header.Add(request.HeaderForwardedAddress, r.RemoteAddr)
++			req.Header.Add(request.HeaderForwardedAddress, remoteAddr)
+ 		}
+ 
+ 		return nil, nil

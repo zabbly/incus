@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 02:00:18 -0500
+Subject: [PATCH] incusd/network/zone: Refuse TSIG key names used by another
+ zone
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The DNS server also stops loading keys whose name is ambiguous.
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 794c1243f3a19081b2fdbbb4bf3ca8898796b7ea)
+---
+ doc/howto/network_zones.md           |  3 ++
+ internal/server/dns/server.go        | 17 +++++++-
+ internal/server/network/zone/load.go |  6 +++
+ internal/server/network/zone/zone.go | 58 +++++++++++++++++++++++++++-
+ 4 files changed, 82 insertions(+), 2 deletions(-)
+
+diff --git a/doc/howto/network_zones.md b/doc/howto/network_zones.md
+index 8fa8b550ef..f892b43369 100644
+--- a/doc/howto/network_zones.md
++++ b/doc/howto/network_zones.md
+@@ -162,6 +162,9 @@ The following configuration options are available for network zones:
+ When generating the TSIG key using `tsig-keygen`, the key name must follow the format `<zone_name>_<peer_name>.`.
+ For example, if your zone name is `incus.example.net` and the peer name is `bind9`, then the key name must be `incus.example.net_bind9.`.
+ If this format is not followed, zone transfer might fail.
++
++Key names must be unique across all network zones.
++A peer whose key name would be the same as that of another zone's peer (for example, peer `dns_bind9` of zone `example.net` and peer `bind9` of zone `example.net_dns`) is refused.
+ ```
+ 
+ ## Add a network zone to a network
+diff --git a/internal/server/dns/server.go b/internal/server/dns/server.go
+index fcc0d41e5c..30247344b9 100644
+--- a/internal/server/dns/server.go
++++ b/internal/server/dns/server.go
+@@ -253,9 +253,13 @@ func (s *Server) updateTSIG() error {
+ 		return nil
+ 	}
+ 
+-	secrets := make(map[string]string)
++	var secrets map[string]string
+ 
+ 	err := s.db.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
++		// Start from scratch as the transaction may be retried.
++		secrets = make(map[string]string)
++		secretZones := make(map[string]string)
++
+ 		// Get all the network zones.
+ 		zones, err := dbCluster.GetNetworkZones(ctx, tx.Tx())
+ 		if err != nil {
+@@ -286,6 +290,17 @@ func (s *Server) updateTSIG() error {
+ 
+ 				// Format as a valid TSIG secret (encode domain name, key name and make valid FQDN).
+ 				secretKey := fmt.Sprintf("%s_%s.", zone.Name, fields[1])
++
++				// Never let one zone's key stand in for another's.
++				secretZone, ok := secretZones[secretKey]
++				if ok {
++					logger.Warn("Ignoring TSIG key name used by multiple network zones", logger.Ctx{"name": secretKey, "zones": []string{secretZone, zone.Name}})
++					delete(secrets, secretKey)
++
++					continue
++				}
++
++				secretZones[secretKey] = zone.Name
+ 				secrets[secretKey] = value
+ 			}
+ 		}
+diff --git a/internal/server/network/zone/load.go b/internal/server/network/zone/load.go
+index fe2151629a..44e7c8402d 100644
+--- a/internal/server/network/zone/load.go
++++ b/internal/server/network/zone/load.go
+@@ -125,6 +125,12 @@ func Create(s *state.State, projectName string, zoneInfo *api.NetworkZonesPost)
+ 	}
+ 
+ 	err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
++		// Check that the TSIG key names don't conflict with another zone.
++		err := validatePeerKeyNames(ctx, tx, zoneInfo.Name, zoneInfo.Config)
++		if err != nil {
++			return err
++		}
++
+ 		dbZone := cluster.NetworkZone{
+ 			Project:     projectName,
+ 			Name:        zoneInfo.Name,
+diff --git a/internal/server/network/zone/zone.go b/internal/server/network/zone/zone.go
+index 7c291742ac..12e23957d9 100644
+--- a/internal/server/network/zone/zone.go
++++ b/internal/server/network/zone/zone.go
+@@ -5,6 +5,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net"
++	"net/http"
+ 	"slices"
+ 	"strings"
+ 	"time"
+@@ -307,6 +308,55 @@ func (d *zone) validateConfigMap(config map[string]string, rules map[string]func
+ 	return nil
+ }
+ 
++// peerKeyNames returns the TSIG key names of the peers in the supplied zone config.
++func peerKeyNames(zoneName string, config map[string]string) []string {
++	names := []string{}
++
++	for k, v := range config {
++		fields := strings.Split(k, ".")
++		if len(fields) != 3 || fields[0] != "peers" || fields[2] != "key" || v == "" {
++			continue
++		}
++
++		// Same format as the DNS server uses to look up the secrets.
++		names = append(names, fmt.Sprintf("%s_%s.", zoneName, fields[1]))
++	}
++
++	return names
++}
++
++// validatePeerKeyNames checks that none of the zone's TSIG key names is also used by another zone.
++func validatePeerKeyNames(ctx context.Context, tx *db.ClusterTx, zoneName string, config map[string]string) error {
++	keyNames := peerKeyNames(zoneName, config)
++	if len(keyNames) == 0 {
++		return nil
++	}
++
++	zones, err := dbCluster.GetNetworkZones(ctx, tx.Tx())
++	if err != nil {
++		return fmt.Errorf("Failed loading network zones: %w", err)
++	}
++
++	for _, zone := range zones {
++		if zone.Name == zoneName {
++			continue
++		}
++
++		zoneConfig, err := dbCluster.GetNetworkZoneConfig(ctx, tx.Tx(), zone.ID)
++		if err != nil {
++			return fmt.Errorf("Failed loading network zone config: %w", err)
++		}
++
++		for _, keyName := range peerKeyNames(zone.Name, zoneConfig) {
++			if slices.Contains(keyNames, keyName) {
++				return api.StatusErrorf(http.StatusConflict, "TSIG key name %q is already used by another network zone", keyName)
++			}
++		}
++	}
++
++	return nil
++}
++
+ // Update applies the supplied config to the zone.
+ func (d *zone) Update(config *api.NetworkZonePut, clientType request.ClientType) error {
+ 	err := d.validateConfig(config)
+@@ -323,6 +373,12 @@ func (d *zone) Update(config *api.NetworkZonePut, clientType request.ClientType)
+ 
+ 		// Update database.
+ 		err = d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
++			// Check that the TSIG key names don't conflict with another zone.
++			err := validatePeerKeyNames(ctx, tx, d.info.Name, config.Config)
++			if err != nil {
++				return err
++			}
++
+ 			dbZone := dbCluster.NetworkZone{
+ 				ID:          int(d.id),
+ 				Project:     d.projectName,
+@@ -330,7 +386,7 @@ func (d *zone) Update(config *api.NetworkZonePut, clientType request.ClientType)
+ 				Description: config.Description,
+ 			}
+ 
+-			err := dbCluster.UpdateNetworkZone(ctx, tx.Tx(), dbZone.Project, dbZone.Name, dbZone)
++			err = dbCluster.UpdateNetworkZone(ctx, tx.Tx(), dbZone.Project, dbZone.Name, dbZone)
+ 			if err != nil {
+ 				return err
+ 			}

@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 01:50:08 -0500
+Subject: [PATCH] incusd/network: Count forwards and load balancers of OVN
+ child networks as in use on the parent's uplink
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit 06b727f84c4800f77cf5185ca1fa71a1c83a7980)
+---
+ internal/server/network/driver_common.go | 27 ++++++++++++++++++++++++
+ internal/server/network/driver_ovn.go    | 19 ++++++++++++-----
+ 2 files changed, 41 insertions(+), 5 deletions(-)
+
+diff --git a/internal/server/network/driver_common.go b/internal/server/network/driver_common.go
+index 1d328012e3..016a67b343 100644
+--- a/internal/server/network/driver_common.go
++++ b/internal/server/network/driver_common.go
+@@ -1207,6 +1207,9 @@ func (n *common) getExternalSubnetInUse(ctx context.Context, tx *db.ClusterTx, u
+ 		return nil, fmt.Errorf("Failed loading network load balancer listen addresses: %w", err)
+ 	}
+ 
++	ovnNetworksOnUplink := map[string][]string{}
++	ovnChildNetworks := map[int64]*api.Network{}
++
+ 	for projectName, networks := range networksByProject {
+ 		for _, networkName := range networks {
+ 			// Load the network.
+@@ -1221,14 +1224,38 @@ func (n *common) getExternalSubnetInUse(ctx context.Context, tx *db.ClusterTx, u
+ 				continue
+ 			}
+ 
++			// An OVN child network has no uplink of its own, it uses the one of its parent.
++			if apiNetwork.Type == "ovn" && apiNetwork.Config["parent"] != "" {
++				ovnChildNetworks[networkID] = apiNetwork
++				continue
++			}
++
+ 			// Check if the network shares the same uplink.
+ 			if apiNetwork.Config["network"] == uplinkNetworkName {
+ 				relatedNetworks[networkID] = apiNetwork
++
++				if apiNetwork.Type == "ovn" {
++					ovnNetworksOnUplink[projectName] = append(ovnNetworksOnUplink[projectName], networkName)
++				}
++
+ 				continue
+ 			}
+ 		}
+ 	}
+ 
++	// Check if the parent of an OVN child network shares the same uplink.
++	for networkID, apiNetwork := range ovnChildNetworks {
++		// A parent missing from the project is shared from the default project.
++		parentProject := apiNetwork.Project
++		if !slices.Contains(networksByProject[parentProject], apiNetwork.Config["parent"]) {
++			parentProject = api.ProjectDefaultName
++		}
++
++		if slices.Contains(ovnNetworksOnUplink[parentProject], apiNetwork.Config["parent"]) {
++			relatedNetworks[networkID] = apiNetwork
++		}
++	}
++
+ 	// Get all network load balancer and forward listen addresses for all networks (of any type) connected to our uplink.
+ 	projectNetworksLoadBalancersOnUplink := map[string]map[string][]string{}
+ 	projectNetworksForwardsOnUplink := map[string]map[string][]string{}
+diff --git a/internal/server/network/driver_ovn.go b/internal/server/network/driver_ovn.go
+index b9912dc139..19562fdf44 100644
+--- a/internal/server/network/driver_ovn.go
++++ b/internal/server/network/driver_ovn.go
+@@ -1220,8 +1220,8 @@ func (n *ovn) Validate(config map[string]string, clientType request.ClientType)
+ 					continue
+ 				}
+ 
+-				// The same goes for the NICs on the other networks sharing our logical router.
+-				if externalSubnetUser.usageType == subnetUsageInstance && externalSubnetUser.networkProject == n.project && slices.Contains(relatedNames, externalSubnetUser.networkName) {
++				// The same goes for the NICs and listeners on the other networks sharing our logical router.
++				if slices.Contains([]subnetUsageType{subnetUsageInstance, subnetUsageNetworkForward, subnetUsageNetworkLoadBalancer}, externalSubnetUser.usageType) && externalSubnetUser.networkProject == n.project && slices.Contains(relatedNames, externalSubnetUser.networkName) {
+ 					continue
+ 				}
+ 
+@@ -7226,10 +7226,19 @@ func (n *ovn) ovnProjectNetworksWithUplink(uplink string, projectNetworks map[st
+ 					continue
+ 				}
+ 
++				// A parent missing from the project is shared from the default project.
+ 				parentUplink := ""
+-				for _, candidate := range networks {
+-					if candidate.Name == network.Config["parent"] {
+-						parentUplink = candidate.Config["network"]
++				for _, candidates := range []map[int64]api.Network{networks, projectNetworks[api.ProjectDefaultName]} {
++					parentFound := false
++					for _, candidate := range candidates {
++						if candidate.Name == network.Config["parent"] {
++							parentUplink = candidate.Config["network"]
++							parentFound = true
++							break
++						}
++					}
++
++					if parentFound {
+ 						break
+ 					}
+ 				}

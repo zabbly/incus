@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20Graber?= <stgraber@stgraber.org>
+Date: Fri, 27 Nov 2026 00:39:56 -0500
+Subject: [PATCH] incusd/storage/btrfs: Reject refresh responses naming
+ subvolumes that weren't offered
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
+(cherry picked from commit d12edcd07a8bbf96596dfffa8bd361cc986d7996)
+---
+ .../storage/drivers/driver_btrfs_utils.go       | 17 +++++++++++++++++
+ .../storage/drivers/driver_btrfs_volumes.go     | 11 +++++++++++
+ 2 files changed, 28 insertions(+)
+
+diff --git a/internal/server/storage/drivers/driver_btrfs_utils.go b/internal/server/storage/drivers/driver_btrfs_utils.go
+index d1d412c980..37e156d62c 100644
+--- a/internal/server/storage/drivers/driver_btrfs_utils.go
++++ b/internal/server/storage/drivers/driver_btrfs_utils.go
+@@ -744,6 +744,23 @@ func (d *btrfs) subvolumePath(volPath string, subVolPath string) (string, error)
+ 	return filepath.Join(parentPath, filepath.Base(rel)), nil
+ }
+ 
++// validateAgainstOffer rejects a migration response naming a subvolume that the source didn't offer.
++func (h *BTRFSMetaDataHeader) validateAgainstOffer(offer *BTRFSMetaDataHeader) error {
++	offered := make(map[BTRFSSubVolume]struct{}, len(offer.Subvolumes))
++	for _, subVol := range offer.Subvolumes {
++		offered[BTRFSSubVolume{Path: subVol.Path, Snapshot: subVol.Snapshot}] = struct{}{}
++	}
++
++	for _, subVol := range h.Subvolumes {
++		_, ok := offered[BTRFSSubVolume{Path: subVol.Path, Snapshot: subVol.Snapshot}]
++		if !ok {
++			return fmt.Errorf("Subvolume %q of snapshot %q was not offered", subVol.Path, subVol.Snapshot)
++		}
++	}
++
++	return nil
++}
++
+ // restorationHeader scans the volume and any specified snapshots, returning a header containing subvolume metadata
+ // for use in restoring a volume and its snapshots onto another system. The metadata returned represents how the
+ // subvolumes should be restored, not necessarily how they are on disk now. Most of the time this is the same,
+diff --git a/internal/server/storage/drivers/driver_btrfs_volumes.go b/internal/server/storage/drivers/driver_btrfs_volumes.go
+index 28d14e297a..c44e3f8231 100644
+--- a/internal/server/storage/drivers/driver_btrfs_volumes.go
++++ b/internal/server/storage/drivers/driver_btrfs_volumes.go
+@@ -1579,6 +1579,7 @@ func (d *btrfs) MigrateVolume(vol Volume, conn io.ReadWriteCloser, volSrcArgs *l
+ 	}
+ 
+ 	if volSrcArgs.Refresh && slices.Contains(volSrcArgs.MigrationType.Features, migration.BTRFSFeatureSubvolumeUUIDs) {
++		offerHeader := migrationHeader
+ 		migrationHeader = &BTRFSMetaDataHeader{}
+ 
+ 		buf, err := io.ReadAll(conn)
+@@ -1591,11 +1592,21 @@ func (d *btrfs) MigrateVolume(vol Volume, conn io.ReadWriteCloser, volSrcArgs *l
+ 			return fmt.Errorf("Failed decoding BTRFS migration header: %w", err)
+ 		}
+ 
++		if migrationHeader == nil {
++			return errors.New("Missing BTRFS migration header")
++		}
++
+ 		err = migrationHeader.validate()
+ 		if err != nil {
+ 			return err
+ 		}
+ 
++		// The target can only pick from the subvolumes it was offered.
++		err = migrationHeader.validateAgainstOffer(offerHeader)
++		if err != nil {
++			return err
++		}
++
+ 		d.logger.Debug("Received BTRFS migration meta data header", logger.Ctx{"name": vol.name})
+ 
+ 		volSrcArgs.Snapshots = []string{}
