@@ -166,6 +166,12 @@ jobs:
 
           pipx install meson
 
+          # QEMU needs Python >= 3.12.
+          if [ "${OS_NAME}" = "debian-12" ] || [ "${OS_NAME}" = "ubuntu-22.04" ]; then
+            pipx install uv
+            uv python install 3.13
+          fi
+
       - name: Install Go
         run: |
           curl -sL "https://go.dev/dl/${GOLANG_TAG}.linux-${OS_ARCH}.tar.gz" | sudo tar -C /usr/local/ -zx
