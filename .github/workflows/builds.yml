@@ -549,8 +549,311 @@ jobs:
           git cherry-pick 28a0a9de73e1124487ffc1924156e2669413c1cc  # incusd/instance/lxc: Reject line breaks in LXC config values
           git cherry-pick 9132bf9a23fd7bd9ec34b936160d6d6a1e279c9d  # incusd/instance/lxc: Keep instance and image environment out of the start helper
           git cherry-pick 840fd7d249b22e6d99e285b119185fab640bd394  # incusd: Bind guest API connections to the peer's pidfd
+          git cherry-pick 26ce1ffdf7901c8b7cdf6b4e4d326c34e73c2280  # incusd/forkfile: Allow opening directories
           git cherry-pick 3c34d109c97ed5004d809bf7604fd70105c17d86  # incusd/device/gpu: Allow the NVIDIA runtime devices on physical GPUs
           git cherry-pick be7cb1fd1eacfa381ab3a277707b6cc6e505410c  # incusd/device/gpu: Allow the NVIDIA runtime devices on MIG GPUs
+          git cherry-pick fe281159228d08e0808801acb9e7dd727486d15e  # shared/idmap: Free the clone stack after creating the user namespace
+          git cherry-pick 411e821f7fc762e15b9c8a5144dfd00a65fe22bf  # incusd/firewall/xtables: Don't go through a shell to remove rules
+          git cherry-pick 825f0caaf2a09a11ffb912900f7f233101660172  # incusd/project: Re-check limits when recording instances and volumes
+          git cherry-pick 808319fc9dac51e1959c50e4ff497af736ce9523  # incusd/seccomp: Use namespace credentials for FUSE mounts
+          git cherry-pick e8c3003916d97c6b4ee2c7d4b3ca090878c56b99  # incusd/project: Strip restricted volatile keys from backup imports
+          git cherry-pick 1d1e749979a42a8b134dd7bdc16bf40d25a463fe  # incusd: Allow backup imports into restricted projects
+          git cherry-pick 4ece8435317034e0aa2540b11f081faaf7994531  # incusd/network_allocations: Fix project handling
+          git cherry-pick 75bb2cd83335e5b8babe4bfd02e65ec4e5226ea5  # shared/scriptlet: Flatten embedded pointer structs when marshalling
+          git cherry-pick 2f0fdebb50b19448bdb04ef6e91ff6565d81d742  # incusd: Only open regular files in instance metadata handlers
+          git cherry-pick 6a83011e0f32af724fa0297057f476fe2e3aca73  # incusd/instances: Don't treat forwarded client migrations as cluster moves
+          git cherry-pick f72e7150c7ead94bad71cb8ecfba4f0a48cff5f3  # incusd/storage: Don't follow symlinks when sending block volume files
+          git cherry-pick bec553ddaa18b1bfb41beb2ca30d1d3dd54ce8b3  # incusd/db: Match the storage pool when loading volume and bucket backups
+          git cherry-pick 152594486c31dd0eff12c2f3372f773670f4f03d  # incusd/instance: Only inherit operation locks held by the same API operation
+          git cherry-pick 1875011be6fcaf43be11882eefe582a4ccc33f09  # incusd/storage: Strip instance metadata through os.Root and past errors
+          git cherry-pick 7cc11cecd0ad8aabc5eba3c52867ecc7246fe18e  # incusd: Refuse backup imports onto an existing instance
+          git cherry-pick 99e00388e0ae9114f33306dc4092cee04a99c738  # incusd/storage/btrfs: Verify subvolume list entries
+          git cherry-pick 0b5bcbaa0dc2b9239e07cbe7a2046eb93f73f29f  # incusd/storage/btrfs: Reach nested subvolumes through file descriptors
+          git cherry-pick ac732d24cc4c13a9c878f1956ad8edac2b75498f  # incusd/storage/drivers: Validate snapshot names in btrfs and ZFS headers
+          git cherry-pick 6206758eda64e4d0f8190f81c648eb9108841527  # incusd/storage/btrfs: Only accept real subvolumes from received streams
+          git cherry-pick 5818497c5005c19aeec7b3e3dd1f6270f4c5da5f  # incusd/storage/btrfs: Reset owner and mode of received instance subvolumes
+          git cherry-pick e30d4212b549dc63bd8005502cb8d3db00d3cc26  # incusd/storage/btrfs: Don't follow symlinks when setting received subvolumes read-only
+          git cherry-pick c49816e76e6c0590fcc505ca58821754e52d90e8  # incusd/storage: Refuse snapshots of ISO volumes on migration
+          git cherry-pick 603b4e558c2d45647a89221d800bc89a8dd76064  # incusd/instance: Validate snapshot devices on restore
+          git cherry-pick 1c2c8d4496ebefcf6498fe693ce0c3418b1f4d40  # incusd/storage: Validate dependent volume device names on backup import
+          git cherry-pick ef6f74cae8d7457ef4bebe7aac993763b6d2aa68  # incusd/storage/btrfs: Reject refresh responses naming subvolumes that weren't offered
+          git cherry-pick fbc4e39c50004d790c9721d962b1a9059241f357  # incusd/storage/quota: Set project IDs through descriptors opened within the tree
+          git cherry-pick 813c8572fbf7689a9d7b3060243f8dc071d79fcd  # incusd/device/disk: Don't let virtiofsd create device nodes
+          git cherry-pick 6ec8d5e1ecd3d45b5fd7f7354c25ca0f6283f523  # incusd/device/disk: Build VM config drives in a new scratch directory
+          git cherry-pick 0d2b6b66d4b9c77f42fb15e3fe4893d62f094175  # incusd/instance: Keep other users out of the devices directories
+          git cherry-pick f1040dd857a8addcb9ae261f338801cbc9da165f  # shared/idmap: Parse raw.idmap ranges as 32-bit IDs
+          git cherry-pick 6b468a098cc2b80dfc4aac030cd28ec7bdef9904  # shared/idmap: Shift trees through pinned file descriptors
+          git cherry-pick 5c77675622706295661eda6bee90976b5d60428a  # incusd/device/disk: Apply restricted disk paths in the default project
+          git cherry-pick a993edc1ea4dbae940e21f7db7a4fed7661a2490  # incusd/device/tpm: Prefix the swtpm PID file name
+          git cherry-pick 4f78c9dd74ea78c8a2cb33a6ebf422f42839c301  # incusd/instance/lxc: Only move the isolated ID map offset up
+          git cherry-pick faf48c80d2186cdaed103b099fd5aec2b77c25d3  # incusd/instance: Leave the parent's paths alone on snapshot rename and creation
+          git cherry-pick b9b137c3121e1a49435c9f030118d7008cb1c2a9  # incusd: Use a per-request file in the run directory for VM screenshots
+          git cherry-pick afd0685fbe4a69d939a59cc260197f0b7b252bf0  # incusd/instance: Keep the allocated ID map across a rebuild
+          git cherry-pick f0bc2c7d59aa1c69bc2dc6e2ed17c86d85742a66  # incusd/instance/lxc: Fail the start when no ID map can be allocated
+          git cherry-pick 7a9d289309f2c17cd34ba4a38bb3ca950d9b8837  # incusd: Check restricted volatile keys against the recorded instance config
+          git cherry-pick 6e64e79e8ca05b4e5ba2049f26103940695af87c  # shared/idmap: Shift the root ID of file capabilities through the map
+          git cherry-pick 2cd69e25243dac87f6325a3f746b0ef838450229  # incusd/device/disk: Compare the project when checking for a volume's only user
+          git cherry-pick c4330833721f05bc351a946166018c7c3e0b7bda  # incusd/instance/lxc: Check that the command socket is held by the LXC monitor
+          git cherry-pick 3de972c5005a00a03fb825cf164f8517e8885a9a  # incusd/dev_incus: Match the whole NSpid line when detecting the LXC monitor
+          git cherry-pick 94521afb9a8180f72a6e0e7290752cecd21ad14b  # incusd/instance/lxc: Refuse names sharing a command socket with another container
+          git cherry-pick 400df105c4139592c0b5b0bab4a8ac5052133958  # incusd/seccomp: Load intercepted bpf programs with reduced capabilities
+          git cherry-pick 09e25b1cdf2823672b4875409fadbea2b17a67b1  # incusd/forkfile: Join the instance's network, IPC, UTS and cgroup namespaces
+          git cherry-pick b1cf11d02cddfff379995b2d63f9545d46c15da6  # incusd/forkproxy: Resolve the listen socket directory without following user symlinks
+          git cherry-pick 0ccfb1af856bd568dfb9527fea2cef53d869b8b3  # incusd/forksyscall: Check the caller's own rights before emulating mknod, setxattr and mount
+          git cherry-pick c4140938a9f8762df2750aa3c579e5412907750b  # incusd/forksyscall: Attach to the PID namespace first in FUSE mount emulation
+          git cherry-pick d8f9642b1758bfa9acb742efa03fae9a027f77d1  # incusd/forksyscall: Run intercepted FUSE mounts with the caller's real IDs
+          git cherry-pick 660bbfa3a11ee377bd5b73a8226c33b427dbb631  # incusd/instance/qemu: Check the owner, binary and UUID argument when looking for QEMU
+          git cherry-pick 8cb35b350cede61f3e00de5cc76c3e1b6513a1ac  # incusd/seccomp: Keep the client socket open until its handlers are done
+          git cherry-pick 0e0ad5175dabae6b2b1f83eabff1594a2241772d  # incusd/storage/cephobject: Keep bucket key credentials off the radosgw-admin command line
+          git cherry-pick 2a1e3e2b89ac3192d8a1fbac0ce9567de57754b3  # incusd: Track forkfile through a process record
+          git cherry-pick 938876d9dd0fc85598412761a79a0736039c1144  # incusd/forkproxy: Accept every boolean spelling of proxy_protocol
+          git cherry-pick 67e2fd5c49d449d3d2cb8af22d48e7e8dfea376e  # incusd/forkproxy: Listen on IPv4 only for the IPv4 wildcard address
+          git cherry-pick 8493f0a97dde667d4f9b48f7c2f43dc66ce19f08  # incusd/seccomp: Limit the mknod bind-mount fallback to callers able to mount
+          git cherry-pick 2aceb122785506c9c40d254de81057e4b84ac285  # incusd/seccomp: Only try out idmap shifting for allowed mounts
+          git cherry-pick 45252585dfd1b492de1762b9f2d99ec26f7a3a84  # incusd: Fail closed when the project can't be loaded for authorization
+          git cherry-pick c7bc6b537c5cd2829581bc8006a856d82af84d9d  # incusd: Require access to the requested project when creating inherited resources
+          git cherry-pick fbc5b15cbb368ec229180057b3f810f29e4c5360  # incusd: Forward the operation wait secret as received
+          git cherry-pick 1b9aad980dbb409856c945305da3d762ac3a4ec9  # incusd/cluster: Keep the original requestor when relaying to a further member
+          git cherry-pick c1ce8ecd635db4c850105dc16635dd4175a6cf40  # incusd/certificates: Serialize trusted certificate cache refreshes
+          git cherry-pick 722955e63ffd6663f0ad3b5d566c1657f5e3801c  # incusd/certificates: Refuse CA and CA-issued certificates from restricted requestors
+          git cherry-pick d3b887a0a7785942e669917f7db2f437fe22447f  # incusd: Stop reading request bodies from certificates that lost access
+          git cherry-pick fc8b3378a6bf25dd6739284bc27fea916fe4c65d  # incusd/auth/openfga: Use streamed object listing for the permission checker
+          git cherry-pick e14e95b39c2ccd37d80bfbc99179d1ff9275571d  # incusd/auth/scriptlet: Always expose the trust store entry of TLS clients
+          git cherry-pick 66a767451c155f278b0867f23b1212438e6050b7  # incusd/auth/scriptlet: Only expose the client's own certificate as chain
+          git cherry-pick 50915caa1511909297b2c96e561700942ba403c4  # client: Only open http(s) OIDC verification URLs
+          git cherry-pick c8bb33d6a86b2e4dc3aea9800b76429a56a7f361  # incusd: Apply authentication and authorization config triggers last
+          git cherry-pick 952255c47299b5c1c89a6a62fd647b3f44f978c3  # incusd/auth/openfga: Re-send the tuples of failed batches one by one
+          git cherry-pick 584934ab828693001357ed83e9da919b48d67de7  # incusd/project: Bind instance update checks to the instance ID
+          git cherry-pick 949da52f22d370f205f7fad129532475338026d8  # incusd/instance_post: Check the new name in both the current and target projects
+          git cherry-pick 920af76576cbf09c020eadd60d0d690bb67f6ddb  # incusd/project: Re-check restrictions when recording instances and volumes
+          git cherry-pick fa474a77d333443aeec2cf60fd3fa0e908bec34e  # incusd/profiles: Re-check project restrictions when recording a new profile
+          git cherry-pick 2628c620d4717a9e20484081163ec65035410c15  # incusd/storage_buckets: Check pool restrictions on bucket import
+          git cherry-pick ed42f2e52916043ad76ffd75df61c0b0af93d49f  # incusd/storage_volumes: Refuse moving in-use volumes to another project
+          git cherry-pick 288233c16db09432488ffb4efb934b5bf77cc2e4  # incusd/device: Don't take the file type from the unix device mode
+          git cherry-pick d3fffaca7f06e3826ec2d8adbe681e13ff8db5b3  # incusd/device: Check and mount the same unix device source when nested
+          git cherry-pick bae4e28664c1f1b823c3f1f0320c1b9ef0c9cc77  # incusd/instance: Hold the instance lock during a stateless cluster move
+          git cherry-pick 3ee48d9920b52a25550196aed4d12253d80f5baa  # incusd/instances_post: Reload and check the instance before updating its devices after a migration
+          git cherry-pick 71a31a9e01a07c7d98352549c2a5dc6249b48e3b  # incusd/storage_volumes: Check access to the source volume on cross-member moves
+          git cherry-pick 2012487f7e025d7c82cf26daf735d1a43f2e4df4  # incusd/device: Fix the lookup of unix device paths on removal
+          git cherry-pick 5faef1fa2ffdadb27fd024f9021a337e27f4b262  # incusd/device: Check the instance still has the device on hotplug events
+          git cherry-pick aa6c500e80e8af3f7d54a99c07413cf99153ae68  # incusd/device/unix_hotplug: Check all filters when selecting the device at start
+          git cherry-pick ff509560654663c5be79365ca66b6ad060aca2c7  # incusd/instance: Don't keep or accept stale runtime state on rebuild and image unpack
+          git cherry-pick f735b12ac90b647757bc673593d0ff5a329a609b  # incusd/instance/drivers: Skip the startup snapshot when the project blocks snapshots
+          git cherry-pick 313226c61c25172afba9103e893d75d06af6b9c1  # incusd/instance/qemu: Record a CD eject against the current devices
+          git cherry-pick 12400a5dce2a3712b38f24b53c6e0e0a0bc13527  # incusd/instance/qemu: Count a VM in error state as running
+          git cherry-pick ff0fc53a902ebfd00c896bade51685308e10ca29  # incusd/project: Keep unsafe volatile keys left out of instance updates
+          git cherry-pick 47c0e5b8feeb4cfbaf7c1e857be907a006c7067c  # incusd/project: Apply the default when a restriction is being unset
+          git cherry-pick 6a16c14415340a686deafbe4091a76ff492b096e  # incusd/project: Re-check project features when recording volumes and emptying projects
+          git cherry-pick 2cafeeeddb5b8010a91146fa9bc5bc5c737e8920  # incusd/project: Check the project is still empty when deleting it
+          git cherry-pick 4618ee8d59bec91bfbcf84999a929a5b6a56944a  # incusd/api_internal: Parse the onresize device size as decimal
+          git cherry-pick caedd378fc270493c1b93662478cef39a0a73acb  # incusd/instance/lxc: Bound the wait for forkexec to attach
+          git cherry-pick cf5075b0b6cabc502f8b9d35153769c1b66dbfea  # incusd/instances_post: Keep the root disk pool on migration refresh
+          git cherry-pick f81f51d0e3144ba4c9ab11690b5257b19dbcb8a1  # incusd/profiles: Notify cluster members with the profile that got replaced
+          git cherry-pick 78e7bef8c752ab5b526a4052c244869716a2d50d  # incusd/profiles: Compare the expanded root disk pool of instances on update
+          git cherry-pick 77aee4e83475cce5cbc65fc05c7867b485d0b121  # incusd/device/disk: Only store the changed volume config keys
+          git cherry-pick 1e948f082b582754c200c894452a66457a68a629  # incusd/instance/drivers: Don't skip an invalid root disk on restore
+          git cherry-pick 41ed39c133b94320276be42d36d0a1ad2e0aeed5  # incusd/instance/lxc: Restore the live limits when an update fails
+          git cherry-pick 826f7073ee9077ce023649ce62f669070fe3631b  # incusd/instance/drivers: Apply the root disk update last
+          git cherry-pick 2b764fd335ed7d13da058977e24660c7f9e6cbed  # incusd/instance/qemu: Size memory hotplug from what's already plugged
+          git cherry-pick 9263dbedd957a568a659900e57fe0f307bf8d275  # incusd/instance/qemu: Hotplug memory once nothing else can fail
+          git cherry-pick c07bcc97f8f1367a8c17aaa26075688d0ce1ac90  # incusd/instance/qemu: Check the guest released the vCPUs when lowering limits.cpu
+          git cherry-pick 6544081d7441ba0b0a382f2681e5f6abb6099655  # incusd/project: Apply pool disk limits to the upload space budget
+          git cherry-pick bb4391088c18ab603899fc5c8a5df2d479687b14  # incusd/storage: Record custom volume changes before notifying instances
+          git cherry-pick 4d2f4dbfd9dc5859e852264122b16dd4f3410814  # incusd/storage: Serialize custom volume updates
+          git cherry-pick 90714cd8d71b1e66399a5cd8c66f781d46c91382  # incusd/storage/drivers: Apply the volume size on optimized custom volume import
+          git cherry-pick da1a61d9c6e88c96b90e7d88fbf9b9b1bb9387e4  # shared/simplestreams: Bound the on-disk cache
+          git cherry-pick 29a96005914b098aae599075c490697cc7434206  # incusd/device/nic_bridged: Only use a valid bridge name for the dnsmasq files
+          git cherry-pick 7ca3c7b3f18fbff8ab9321934593ab3a9a649e69  # incusd: Require the vrf of a routed NIC to be a VRF allowed in the project
+          git cherry-pick 669949f80fd4f14b2697100a10c235f66b8a941a  # incusd/device/nic_sriov: Only select parent ports allowed in the project
+          git cherry-pick 85aa64d1aff7da55e5eaf96095aa2ed622c196ad  # incusd/networks: Only show host interfaces through a project the user can view
+          git cherry-pick ef280e04b5fff3b42077772efb1123f820b18f44  # incusd/device/nic_bridged: Refuse MAC/IP filtering and ACLs on non-native bridges
+          git cherry-pick 4f7428e0058770e2bfa6adb7d62586bbe3aa5a9e  # incusd/device/nic: Ignore detached NICs on stop
+          git cherry-pick e31f0b862fab4951711acb1d4bdde3f14fc0fb5c  # incusd/device/nic: Refuse the local routing table as host table
+          git cherry-pick 2d56d2ad778d3d61c6b199d9ed64c0b5ea6b0c8f  # incusd/device/nic_routed: Keep the host routes of a NIC with vrf out of the main table
+          git cherry-pick ef8f4061dda70f4927dd01a1fa9f536bb97be4f2  # incusd: Check listen addresses against the forwards of every network
+          git cherry-pick b2cc1e3cdd150ea6d8b3473b6cfb35903cec0668  # incusd/device/proxy: Clean up when the instance stops during device start
+          git cherry-pick 839e38b7d44b9ca8c31f2f122afe6b6caf7d1023  # incusd/network: Only touch the state directory for default project networks
+          git cherry-pick 447e73a068f06f1bf8f26248bbe40fe231701b28  # incusd/firewall/nftables: Keep network ACL and forwarding chains in place on re-setup
+          git cherry-pick f403dcf52f2b0fdd882d52bfebe143083916b6c7  # incusd: Keep instance device names unique across projects
+          git cherry-pick fb2316aa5dbff511a1703936b5e7c1aa0cdc625c  # incusd/firewall/nftables: Drop frames that bridged NIC ACLs can't classify
+          git cherry-pick 0f2e8d026141de483ca8917950b2a25ddf3add29  # incusd/firewall/nftables: Apply IPv6 filtering before accepting DHCPv6 and router solicitations
+          git cherry-pick de8a398900a099802abc27c83f2185d632b7e20c  # incusd/firewall/nftables: Read NDP advertisement fields from the ICMPv6 header
+          git cherry-pick f617aa1d39cdce02baaebf34d1ed2dfeb46fcf5d  # incusd/network/ovn: Check the instance project's restricted subnets for NIC external addresses and routes
+          git cherry-pick 7af7de077b3f8844a71bc6a7841e4788bf15010a  # incusd/device/nic_ovn: Refuse unvalidated routes on networks from other projects in restricted projects
+          git cherry-pick 960745e74907bd1c76775c792ef7a7f7d43a11ce  # incusd/network/ovn: Don't export BGP prefixes for isolated networks
+          git cherry-pick cce81fc26e9d25b0a042e4cbd4c44b3bf3196bbc  # incusd/network/ovn: Validate what is on the logical router against a new uplink
+          git cherry-pick ad7960315013dd7c3b2eb28316dcbfefc5648cec  # incusd/network: Size IPv4-mapped subnets as IPv4 when comparing subnets
+          git cherry-pick 2f7ac1c8943dcdb6552d5057c32ee5d2aa91abbe  # incusd/device/nic_ovn: Check for name and MAC conflicts on dynamically addressed NICs
+          git cherry-pick f6bc7d350b091f0a8eebf7b8b33ab4ac6331988f  # incusd/network/ovn: Refuse NIC addresses already held by another switch port
+          git cherry-pick 58b2544eebff89f17824988a6f3df568001d9f14  # incusd/network/ovn: Count static addresses of NICs on the uplink as external subnets in use
+          git cherry-pick 5dd098f5e26912faa1ca2e7d067cf8baf08ed3dc  # incusd/network/ovn: Use the generated router MAC on the uplink port in restricted projects
+          git cherry-pick 3b81319376d3f9683aa9c86e1ef5e80a759fb28f  # incusd/network/ovn: Disconnect the router from its uplink when moving to no uplink
+          git cherry-pick d5d247ee6ad1abc6429e87dbd0d600914b0e7c81  # incusd/network/ovn: Drop uplink traffic using a network's own addresses as source
+          git cherry-pick 91360f166cb5e3ff62fe279278ac582ec5ddb780  # incusd/network/ovn: Keep shared network SNAT addresses out of restricted projects' NIC external routes
+          git cherry-pick 0dfcfd441fbd585aaf3b1a805920becef11bcd83  # incusd/profiles: Validate changed OVN NICs of instances on other cluster members
+          git cherry-pick 864a8a6826ca32ecb4640e4e174a756fbd229f58  # incusd/network/ovn: Only remove a NIC's own SNAT rule for its external address
+          git cherry-pick c77bb08cbce21dd0de003487241ed0225ba81323  # incusd/network/ovn: Keep external subnets and uplink addresses of different routers apart
+          git cherry-pick 4c7cc88009659a79f0a41054bd0db691f5488214  # incusd/network/ovn: Refuse to join a transit switch created for other values
+          git cherry-pick 7148fe9694b59e737ea4ca5ac5b129cc80351e64  # incusd/network/ovn: Restore the target's pending peer when peer creation fails
+          git cherry-pick 045e85acf31dddb12856ed7d6fbe0fa05e6e6bd7  # incusd/network/ovn: Delete logical router routes by prefix, port and next hop
+          git cherry-pick 3735599b58e38f21f9f2cc3eee8e30f787e2d842  # incusd/network/ovn: Scope load balancer health lookups to the backend's logical switch port
+          git cherry-pick 4d7d928253f7d8927a5646eb026a32f6885675ef  # incusd/device/nic_ovn: Only keep the DHCPv4 reservation if another NIC uses the same address
+          git cherry-pick 08d9f249e588d96ec94294216a99775f95b945a3  # incusd/network/acl: Limit the OVN baseline DHCP and router solicitation rules to their destinations
+          git cherry-pick b2d49c1bbb97e5818cf51f780fc79f8ad88533f5  # incusd/network/acl: Create referenced OVN port groups whenever rules get applied
+          git cherry-pick d9450a6bb70f2a6ca77882da222e6653b768a495  # incusd/device/nic_ovn: Reject ACLs needing a peer of another network
+          git cherry-pick ff794b5940c6799ce3e2914fe2b5706fb5c99dff  # incusd/network/acl: Write parsed addresses and networks into OVN ACL matches
+          git cherry-pick 08320bcf0e47bdef64a61a5c458084cb394fbbd7  # incusd/network/acl: Match the whole ACL ID when selecting OVN port groups
+          git cherry-pick cb162605f0e4dd1bebb41012358535695691141a  # incusd/network/acl: Keep the log names of OVN NIC default rules within OVN's limit
+          git cherry-pick bed37946cab4880c2244999719e042382b826c12  # incusd/network: Treat peers named in egress ACL rules as in use
+          git cherry-pick 2602d4b40acf527aea5cd78b7bf00ec65f168e47  # incusd/network/ovn: Move running NICs to the matching ACL port groups on default action change
+          git cherry-pick b417b5bc48c87267880c0c9e2099813c9ed3b283  # incusd/network/ovn: Name the addresses column when removing from an address set
+          git cherry-pick 3ec219d5d40a4b4a62644846801ef61cb3036bfa  # incusd/patches: Re-apply the OVN ACL and baseline rules
+          git cherry-pick f7df41b6fefa3620e453385c10493fbfc11c8b8a  # incusd/images: Require a full fingerprint from URL image sources
+          git cherry-pick 4bdcd7e41f61669d5740999fa73a71de44b4f36f  # incusd: Require can_manage_backups on the source of instance publish and copy
+          git cherry-pick 4038b800b19f7e5c812c1b625f3397ccd542581d  # incusd/db/images: Strip credentials from the image update source
+          git cherry-pick e725e1ff7942f3f0b55235785897e4549f58d5fb  # incusd/db/images: Scope the cached image source lookup to the project
+          git cherry-pick 842e9b4a2d10d262febdedd1dc1ebce35643f4e0  # incusd: Check access to the base image before pre-filling a migrated instance
+          git cherry-pick a830c73d5977f1bfb27b8ca919943fae32651ddf  # incusd/storage/cephobject: Refuse buckets matching an existing radosgw user
+          git cherry-pick 914c0e83ed7daffe603bd542833e79bf3a062c28  # incusd/storage: Verify the remote endpoint certificate on bucket export and import
+          git cherry-pick 2b6aded68d685614744408d6b6fcd79f18dbc0a7  # incusd: Only authenticate guest API connections as a running VM
+          git cherry-pick 627a2b23ddcffb2dc607d1b3d6a11e211274b6b7  # incusd/backup: Only prune expired backups on the member holding them
+          git cherry-pick 88c8ffccb218daeae023cfb5871acf3658bb66b7  # incusd: Redact credentials from logged request URLs
+          git cherry-pick 3b4eab716392645c8634c497930546f59a2bf856  # incusd/images: Take the record of an image shared with another project from its source
+          git cherry-pick b9824b4e74eb5fa007b8f6ff488ec41c81e56ed4  # incusd/images: Only match public images on partial fingerprints from callers who can't view the project
+          git cherry-pick d8f78c50003ba5c3cbf14c1c36ac314ee0e06997  # incusd/instance_exec: Keep the environment out of the operation metadata
+          git cherry-pick 7ba3951a0fced24ddbea084199b93d63270ff669  # incusd/storage_volumes: Create the cross-member copy operation in the request's project
+          git cherry-pick 9123781a0526f2ac022e9d197419b33c220941f1  # incusd/netutils: Only resolve peer interfaces that are in the host namespace
+          git cherry-pick 834e0980cb0c8a91548dedd96dfa68a9c9e64db4  # incusd/device/tpm: Use the default mode for container TPM nodes
+          git cherry-pick 9e139abc4f4ab18eda0c35584b9bc06c85b77181  # incusd/instance/drivers: Use the new name for the host paths on rename
+          git cherry-pick c1f279db92ef1e3dc029f3171d223d472a08aa69  # incusd/network/zone: Skip DHCP leases without a hostname
+          git cherry-pick 63c80371ec4d1946835670b4f8503df371ec3fd0  # incusd/storage: Stop forkfile when renaming a custom volume or snapshot
+          git cherry-pick 748c6cf670201ea48f4cf9fdc5bdc9687faeb3ea  # incusd/storage_buckets_backup: Require can_edit to create or export bucket backups
+          git cherry-pick ecef2774cd6916fce1331bc51a86ef402b51aaf5  # incusd/network/zone: Refuse TSIG key names used by another zone
+          git cherry-pick 03a30493f62098b008f0e888ff653f5db8880f7e  # incusd/instance/drivers: Don't send guest API events when the guest API is disabled
+          git cherry-pick f4f6bc6a5f10197a182334ad1faae297f2d70897  # incusd: Allow cancelling backups, image publishing and push mode migrations
+          git cherry-pick 19ec489904465585adb1ad64b429414f58881f0e  # incusd/instance_console: Refuse websockets connecting after the session ended
+          git cherry-pick 1801394ccba91a66c09561a00ed2cae1f4e40edb  # incusd/operations: Re-check the requestor of operations without a specific permission
+          git cherry-pick a7154cb5a3f7d7b916b813ee4289a08c21a4cf1a  # incusd/certificates: Refuse RSA keys larger than 8192bit
+          git cherry-pick d712c0fc4d3c5079fbdc2c78d0b2f2693c6324f9  # incusd/daemon: Keep the PKI check of trust store entries for up to a minute
+          git cherry-pick 19005cc7d624a0538308c233f2da9c2fdc71165d  # incusd/auth/oidc: Only accept GET without a body on the OIDC callback
+          git cherry-pick 7efdf8d619d0f8501e751e15d651784d78403c11  # incusd: Refuse oversized bearer tokens before parsing them
+          git cherry-pick 02b2562be13e2caa36c86c91c2ac953fda002f3a  # incus-agent: Don't follow untrusted symlinks to share mount targets
+          git cherry-pick 51d8f01fdbe2e421719c882d84664adb5c4c0568  # incus-agent: Don't follow untrusted symlinks to template targets
+          git cherry-pick 15ad7202796299b06fd5d27f434f429ee6e1739d  # incusd/instance/lxc: Don't follow untrusted symlinks to template targets
+          git cherry-pick 1c667b6a83c62334d7f36e1ec1bfeb28e287d540  # incusd/forkfile: Change the attributes of open files through their handle
+          git cherry-pick c4bdac55bb72a2ffa46294f45792efe91457319f  # incusd/instance_file: Only set owner and mode on files created by the request
+          git cherry-pick 62a21a831084e7ae9ce047153f23f689de1ea5f3  # incus/file: Set owner and mode on the open file and never through a symlink
+          git cherry-pick 1c633e34731b3220c1ec0f9954d7ebcd8a2026c9  # incusd/forkmount: Resolve mount targets without following symlinks
+          git cherry-pick c24ca6eb7b521789f597935f1c0a2c9cd5812d77  # incusd/instancewriter: Track hard links by device and inode
+          git cherry-pick 7d32fdb709a4a5a4094d719051189642cc8753d1  # shared/idmap: Track hard links by device and inode
+          git cherry-pick 881e05a5f3195c3fe741f72ea763891a2797daa6  # incusd/backup: Keep the on-disk ACLs and capabilities in instance backups
+          git cherry-pick 8979d9fe86792751c7cee96dcb0240e99e49719e  # incus-agent: Create templated files as private
+          git cherry-pick e496ecbd15776352baf63f372f8bcb6260522574  # incusd/images: Copy the token properties before adding the upload ones
+          git cherry-pick 163dad2ef010aae71c60e9dad778018d9bb93f14  # incusd/network: Don't treat path-like names as host interfaces
+          git cherry-pick cfa0fdab081127094f67c0fad8dd598b7849dff9  # incusd/firewall/drivers: Keep optimised DNAT ranges within the listen range
+          git cherry-pick 17c145982ff91ddfa6d8ab8183803ffb8864ec25  # incusd/instance/lxc: Refuse device mounts without a target path
+          git cherry-pick b80b5e8610a684d0febf6a861e8e3210903abb44  # incusd/instance/qemu: Refuse an empty CPU pin set
+          git cherry-pick 5d733f8c861263921a59182b99d32236044eae2f  # incusd/storage: Refuse null volume snapshots in the migration index header
+          git cherry-pick c4148b530a6a0842332c4266081c55ca98b0ef1e  # incusd/storage/drivers: Don't send unmount errors on the closed forkfile channel
+          git cherry-pick e4758ff1fe67a7cc6953191f5aaab58e68c0de4b  # incusd/profiles: Check project restrictions before validating a new profile
+          git cherry-pick f0a0b094966202053248bbf458d5922614181e78  # incusd/instance/qemu: Bound the CPU topology and the NIC queue count
+          git cherry-pick f5bfe1d652e5f2d4596cf374caa75a4392cbd69e  # incusd/images: Refuse image requests without a source
+          git cherry-pick 616c1cd8cc10dd7455fa9e410a829c0654ffed66  # client/simplestreams: Limit image file downloads to the size from the index
+          git cherry-pick 40f7350dff136daef2e738268232192be1189972  # client: Only hash the returned part of simplestreams image files
+          git cherry-pick a56f3b8be4506b5e7541d0a1fc7af728c8a89d92  # incus-user: Limit the concurrent connections per user
+          git cherry-pick 6cd8c9fcbc99ca52fdba266c3446136104a597fa  # incus-user: Don't hold the setup lock for users already set up
+          git cherry-pick 845581069d4b247507d6e4c3a613f15ccdc7b201  # incus-user: Keep existing devices of the default profile on initial configuration
+          git cherry-pick a1aef74c8483491bbbfcbc3b46e72f2035f170cb  # incus-user: Use the daemon socket found at startup for user setup
+          git cherry-pick 8b54ccf1d03f46baca2287811beadcce55379b5b  # incusd/cluster: Bring a restored member back online when some instances can't be restored
+          git cherry-pick 6e014e85b58d521d5f2f3607f3716e7dbd24ae65  # incusd: Bound the database lookups of unauthenticated VM guest API requests
+          git cherry-pick 1f4ecf51eddb8f09788eab64776f879225182b3d  # incusd: Keep each requested event type only once
+          git cherry-pick ded98b428d9b8d4b0afe80c7d279dcc675bcaef7  # incusd/images: Create each alias of a new image in its own transaction
+          git cherry-pick 9f091ab01e659ba14d581b33b2ae6355b0ff3675  # incusd/console: Keep a single screenshot per instance and bound its retrieval
+          git cherry-pick 6113650f443fdd5dd07888df4bce7d462354a789  # incusd/instance: Bound the exec output and template listings
+          git cherry-pick efcc8dcfe0d466b4095189c3600a31eb46794261  # incusd: Refuse YAML aliases in image metadata and backup configuration
+          git cherry-pick 0583bd644841b4d18bb3ca48e6b0b89fe08ada5a  # incusd: Don't build profile queries from the requested profile list
+          git cherry-pick ac61359b8518da3dcb421222bd6ab97c116992c6  # incusd: Only replace the %d of a snapshot pattern
+          git cherry-pick d7b3f6cd4c3e62a5e7ed034dc24e08de2c604fdf  # incusd/storage: Load the users of custom volumes once per volume list
+          git cherry-pick 17a3b9bcf77b6d51945606e401fb7480a3c8aed4  # internal/filter: Match abbreviated config keys without splitting or sorting
+          git cherry-pick 9fb6164fd3afad69b45ec20949ca81273b7f8439  # internal/linux: Limit the total size of the extended attributes loaded from a file
+          git cherry-pick 752afc95d3f63e589cdc9f6a41956082ca73ad17  # incusd: Parse the query string once per request
+          git cherry-pick 0ef8449fe6d603c700d3772fe096de8b7d45d681  # incusd/auth/scriptlet: Convert the request details once per permission checker
+          git cherry-pick a26154564dc78d9f4c8b921e00081f58ca5af938  # incusd/backup: Only write back the used sections of an imported backup.yaml
+          git cherry-pick 4078e9c0172edfc7051c8f31e4b0ae9f2dc5e1ea  # incusd: Refuse tarballs with more than one backup index or metadata.yaml
+          git cherry-pick aebfdc27b5a577c908913e81781fc458f1f6fca5  # incusd/device/disk: Check the config data size before generating the agent drive
+          git cherry-pick 1a3ac58ea8fc94b288f022c0c0c4189416972cbf  # incusd/device/nic: Only check the validated NIC name for duplicates
+          git cherry-pick 65b67ac030b8442d2cc089a3e038c1a7e20f5b80  # incusd: Read the dnsmasq leases without a line length limit
+          git cherry-pick eaf6333ac01b8fb874bdf506b84dbfe98747d6ed  # incusd/device/nic_ovn: Don't lock the SR-IOV mutex twice when stopping a vDPA NIC
+          git cherry-pick 67eac8906f4c54d13a5ba432725416193c0e8928  # incusd/dns: Send zone transfers as several DNS messages
+          git cherry-pick 564e3010eaac3cd1ccbaa73ab63f3fae08893021  # incusd/dns: Don't hold the server lock while writing answers
+          git cherry-pick 93384aa7a2129a7d210c3621bb3cacb0923ba94f  # incusd/dnsmasq: Keep leases with a non-MAC hardware address
+          git cherry-pick 2027e15383776e70080865c3a135d8b31a4bdcdc  # incusd/instance/drivers: Don't delete warnings when deleting a snapshot
+          git cherry-pick 47a11b37755b4c48a9d9bbed1d98308688b1e10c  # incusd/instance/lxc: Don't block on a FIFO at /run or at a template target
+          git cherry-pick 75e27c745f72c84a02ed35b16b867cdbb6807207  # incusd/instance/drivers: Diff the expanded config in linear time
+          git cherry-pick 69c3808cdced9942f426ea586475a6144b7b878e  # incusd/storage: Diff the config in linear time
+          git cherry-pick 69b1f4f6b24210af99652f244a9e1555e1fb9b24  # incusd/instance/lxc: Allocate the ID map next to the database write on update
+          git cherry-pick e2f8164d1ec849c16ea0a54003a80436507c388b  # incusd: Bound process command line reads
+          git cherry-pick 13772a5a5ef18aae9389e2c1e633dcd510ec6d8c  # shared/subprocess: Bound the command line read when matching a process
+          git cherry-pick 86fe34e5db437f6ff69720f46455e8f5afe94440  # incusd/instance/qemu: Limit the size of the agent certificates and only accept an EC client key
+          git cherry-pick 3fb833172ea86bb605cc7989ba4e013c8f040e63  # incusd/instance/drivers: Check device name conflicts by prefix lookup
+          git cherry-pick 5dc589891a2f1447cb14c97df36f99cf4f116eb9  # incusd/instance/qmp: Connect outside of the global monitors lock
+          git cherry-pick d92201c3bf33f141ee5e3f168949f48e6c57c3c1  # incusd/instance/qmp: Skip oversized messages rather than end the monitor reader
+          git cherry-pick bf4aed034f07f632328437218be2892c214d606d  # incusd/network/acl: Skip NICs without a host interface when reloading ACL users
+          git cherry-pick 0fbd399f26fb5748301ad1c5c06681421918833a  # incusd/network/acl: Get the used_by of listed ACLs in a single pass
+          git cherry-pick e2dbe509b522b248086cfd12abbedd401d09ce76  # incusd/network/acl: Load the ACL and address set names once per validation
+          git cherry-pick 7d5e2260bdeaedd7d52f661a3cf284b349733f98  # incusd/network: Limit what a load balancer or forward expands to
+          git cherry-pick 825ae2f439a2f4db969595890f3925aed2c1fe66  # incusd/network/zone: Count networks of all projects as zone users
+          git cherry-pick 02cdbeab560a83d13addedc9d238f4f31c44ca33  # incusd/response: Close the forwarded response body and follow the client's context
+          git cherry-pick c51b5bfd7ff8aff74d531968f7fc9d31e08c3efc  # incusd/storage: Include the project in the instance snapshot lock names
+          git cherry-pick 74de553a14add5fe26bcc28a2cb7bef4bbbf781a  # shared/archive: Run the wrapper cleanup when the unpacker fails to start
+          git cherry-pick ae7d1c23d72d7387241f5a5f9f78121c6de32bb6  # shared/idmap: Track shifted hard links in a map
+          git cherry-pick 51c7bc2bfbd08630376a8d357680982a5d242524  # shared/idmap: Free the ACL qualifier after reading it
+          git cherry-pick dae588c296e94eb0781106112ed023673208390e  # shared/simplestreams: Skip versions listing an image file type more than once
+          git cherry-pick 71b31453b8a11ef9947cb51a64f036b8761e204a  # shared/simplestreams: Track seen aliases in a map
+          git cherry-pick bee5ffcce52ac8863d1d3fce64af9b3b0d86b9c9  # incusd/storage: Accept generated bucket secret keys starting with + or /
+          git cherry-pick 6ec7479b72d0cae68302184e7b1805403cd9b2a0  # incusd/project: Check default profile updates against the projects using them
+          git cherry-pick 0f327413ff126bfed89794985726e735f74fd543  # incusd/device: Refuse instance paths going through /proc process directories
+          git cherry-pick 01d699f380274bc33ab3afa97e5e454e25df2ad3  # incusd/network/ovn: Require restricted.networks.subnets for external addresses in restricted projects
+          git cherry-pick 2551735519719948abc0e7b1b879fae32e989b47  # incusd/device/nic_ovn: Require the network's default ACL action on NICs of networks with ACLs
+          git cherry-pick b39db231f8f4b1e2d5b7361ec9b8cd6261cfa702  # incusd/device: Limit routed and ipvlan NIC address lists in restricted projects
+          git cherry-pick 37dee7c008788c9e75bc76df9a2764f3c44b1fdf  # incusd: Limit running compressors and drop stalled direct exports
+          git cherry-pick 72fb52836b98603f829cf32442ec48363d4b168f  # incusd/db: Report an expired transaction deadline as such
+          git cherry-pick 28a8b4e85ddc092bcd47848ea7c40d0baa07a309  # incusd: Limit the number of config keys and devices per object
+          git cherry-pick 31ea7a7bb2f53666d2bbe2d3628d4aade370e464  # incusd/storage: Limit the size of migration header frames
+          git cherry-pick 0e12b7b0c933f6541c8c4f66f1882bec4030a36a  # incusd: Filter the used_by of projects, address sets and network peers
+          git cherry-pick f5bf72da5ba36998ee2158447ff47f1e01c3ef9b  # client/oci: Limit the size of the image copied from the registry
+          git cherry-pick 27787d532ba56820144f79b66a66c8a0b2ed3718  # shared/tls: Only trust the pinned server certificate
+          git cherry-pick d52e51a7326ebcfadd85afa3e98ddf7d14f436ae  # incusd/util: Reject CA signed certificates when the CRL isn't current
+          git cherry-pick 2c1d09ce205d5eedd6c810c79deb4b2574bbbbfb  # incus/remote: Always check the server certificate against the token
+          git cherry-pick 5cb28af48dff1d4af9b3df87937a56be3d3ae500  # incus-migrate: Only talk to the approved server certificate
+          git cherry-pick dd676bfb20d7fa6cf8bc194bafdfb0732696e7d4  # incus: Filter shell syntax out of completions
+          git cherry-pick 85e811ce6b2c938c0f0d98c9fce265fa1296d44d  # incusd/network/acl: Count profile NICs on shared networks as ACL users
+          git cherry-pick 08b76b89b0ed30b22c1a2938419bee7f8a83ccba  # incusd: Only accept the cluster joiner client type on the local socket
+          git cherry-pick d0102aa34939b7883c00e2423a082a10df6bf4fd  # incusd: Check edit access ahead of a clustered refresh
+          git cherry-pick 74ce3ed1dec5e22492ff6dda297af8cb3bf16326  # incusd: Check access to the profiles and volumes attached by an instance move
+          git cherry-pick 7715e149d934d0918e92c9ea5099d04d9baf59b6  # client: Apply the proxy function's headers to raw connections
+          git cherry-pick bfb6daa9441d77a1f2fbfec36bf194ad53c000ce  # incusd: Record the requestor on the operation of a cluster copy
+          git cherry-pick 0e8eb09331283e49f4240fccbe07f444e448ac62  # incusd: Only accept changes from the server's own pages in browsers
+          git cherry-pick f786d8eb653fdfb6de99b0fa0046df562a784d0f  # incusd/forksyscall: Run sched_setscheduler from within the caller's PID namespace
+          git cherry-pick ae64e5b3bafdb5571c96544f7ce7578528a322d5  # incusd/forksyscall: Don't block on the target of an intercepted setxattr
+          git cherry-pick 365f2efc7bf6c81c17b4ba290f3f3baf4330e0dd  # incusd/project: Fix restricted.containers.interception=full
+          git cherry-pick f17491181dc05766a9badb9c1094d03b9386deed  # incusd/forksyscall: Confine the intercepted mount.fuse like its caller
+          git cherry-pick 28a660f1185fb1e46293e314e40d6891bf15efc3  # incusd/storage: Validate custom volume snapshot names
+          git cherry-pick d4f964147109de9a65bb826788fd3ced5ae2f3d2  # incusd/operations: Check the requestor on operations without resources
+          git cherry-pick 146da6b788fde70ff9a80846c8d91312bdc9ec68  # incusd: Check access to profiles and volumes attached through a backup import
+          git cherry-pick 5339bff054939a93b1c6057dce62c39fe03611b5  # incusd/project: Forbid NIC VLAN options in restricted projects
+          git cherry-pick 5b0d3fb079bcb250fdcd1662dcff28ebb5034f83  # incus/file: Don't write through symlinks at names coming from the instance
+          git cherry-pick 12c2ca68b742d16890e3dfe580362555911203d6  # incusd/project: Only apply restricted.* keys to restricted projects
+          git cherry-pick 4cb413e7a9e85113fbb1fbac93c76b5a6a42ca00  # incusd/project: Check existing content when restricting a project
+          git cherry-pick 98d270f14bbe0156f8d3c0448f5ad4d547b735cf  # i18n: Update translation templates
+          git cherry-pick d8fa1b049adf7c2ef6076a23365de400f2129c7e  # github: Build cowsql from source for the code tests
+          git cherry-pick 691618a1f4aeede9aa12b81c4018f1f73dc00b27  # incusd: Rename test receivers that shadow an import
+          git cherry-pick f7288a1ce2e7362eff2214d2a5bbd52656a95880  # tests: Allow the unmanaged NIC when restricting the default project
+          git cherry-pick 21bb114c0eb204ece48529e10d3f41294005d503  # doc/rest-api: Refresh swagger YAML
+          git cherry-pick 6f3e0aee73fba26f2f9aec616fbbd600de4923b0  # incusd/images: Propagate old image deletion errors during refresh
+          git cherry-pick eaf86e3c8bdbd8e5eb67b81b724d3ffd5975cc89  # incusd/firewall/nftables: Allow EUI-64 link-local address with IPv6 filtering
+          git cherry-pick 714e2001ea5c6c0e17900d0f6854817a580600e1  # tests: Check link-local handling with IPv6 filtering
+          git cherry-pick 7311010167e9cfbbf1d891e1f838b43dc9c2a657  # Revert "github: Build cowsql from source for the code tests"
 
           go build -o "/opt/incus/bin/fuidshift" github.com/lxc/incus/v6/cmd/fuidshift
           go build -o "/opt/incus/bin/incus" github.com/lxc/incus/v6/cmd/incus
