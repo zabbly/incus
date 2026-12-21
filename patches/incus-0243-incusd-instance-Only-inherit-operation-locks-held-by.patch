@@ -11,9 +11,9 @@ Signed-off-by: Stéphane Graber <stgraber@stgraber.org>
 (cherry picked from commit 445942bcc2cf1cc4cd9d174d04116ef27475a64f)
 ---
  .../server/instance/drivers/driver_lxc.go     | 29 ++++++++++++-------
- .../server/instance/drivers/driver_qemu.go    |  4 +--
+ .../server/instance/drivers/driver_qemu.go    |  8 ++---
  .../instance/operationlock/operationlock.go   | 15 +++++++++-
- 3 files changed, 34 insertions(+), 14 deletions(-)
+ 3 files changed, 36 insertions(+), 16 deletions(-)
 
 diff --git a/internal/server/instance/drivers/driver_lxc.go b/internal/server/instance/drivers/driver_lxc.go
 index 7584a9ff2d..3b7d2d5a5b 100644
@@ -80,9 +80,21 @@ index 7584a9ff2d..3b7d2d5a5b 100644
  		return fmt.Errorf("Failed to create instance update operation: %w", err)
  	}
 diff --git a/internal/server/instance/drivers/driver_qemu.go b/internal/server/instance/drivers/driver_qemu.go
-index dcc130a8f2..d41c6852f9 100644
+index dcc130a8f2..bfb656cd73 100644
 --- a/internal/server/instance/drivers/driver_qemu.go
 +++ b/internal/server/instance/drivers/driver_qemu.go
+@@ -945,9 +945,9 @@ func (d *qemu) onStop(target string, reason string) error {
+ 		}
+ 	}
+ 
+-	// Reboot the instance.
++	// Reboot the instance on our own lock, other requests must not join it.
+ 	if target == "reboot" || autoRestart {
+-		err = d.Start(false)
++		err = d.start(false, op)
+ 		if err != nil {
+ 			op.Done(err)
+ 			return err
 @@ -1587,7 +1587,7 @@ func (d *qemu) start(stateful bool, op *operationlock.InstanceOperation) error {
  
  	// Setup a new operation if needed.
