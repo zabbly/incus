@@ -854,6 +854,7 @@ jobs:
           git cherry-pick eaf86e3c8bdbd8e5eb67b81b724d3ffd5975cc89  # incusd/firewall/nftables: Allow EUI-64 link-local address with IPv6 filtering
           git cherry-pick 714e2001ea5c6c0e17900d0f6854817a580600e1  # tests: Check link-local handling with IPv6 filtering
           git cherry-pick 7311010167e9cfbbf1d891e1f838b43dc9c2a657  # Revert "github: Build cowsql from source for the code tests"
+          git cherry-pick 07a5f6de806021bfb0f1eb42f0d13d4909ac1718  # incusd/instance/qemu: Restart from the stop hook on its own lock
 
           go build -o "/opt/incus/bin/fuidshift" github.com/lxc/incus/v6/cmd/fuidshift
           go build -o "/opt/incus/bin/incus" github.com/lxc/incus/v6/cmd/incus
