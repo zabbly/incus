@@ -855,6 +855,7 @@ jobs:
           git cherry-pick 714e2001ea5c6c0e17900d0f6854817a580600e1  # tests: Check link-local handling with IPv6 filtering
           git cherry-pick 7311010167e9cfbbf1d891e1f838b43dc9c2a657  # Revert "github: Build cowsql from source for the code tests"
           git cherry-pick 07a5f6de806021bfb0f1eb42f0d13d4909ac1718  # incusd/instance/qemu: Restart from the stop hook on its own lock
+          git cherry-pick e69062762b0a4eea5b86f703622f5b32d220c161  # incusd/project: Treat boot.autostart.delay as a low-level option
 
           go build -o "/opt/incus/bin/fuidshift" github.com/lxc/incus/v6/cmd/fuidshift
           go build -o "/opt/incus/bin/incus" github.com/lxc/incus/v6/cmd/incus
