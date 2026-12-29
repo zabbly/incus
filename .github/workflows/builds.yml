@@ -937,6 +937,7 @@ jobs:
           git am "${REPO}/patches/incus-0569-incus-file-Don-t-write-through-symlinks-at-names-com.patch"
           git cherry-pick f597c2b7512a68183c8abef6002adb8bc7bcbea3  # incusd/project: Only apply restricted.* keys to restricted projects
           git cherry-pick 9ac76c0fdf94b7253a2fd1991149aa45f69d4e03  # incusd/project: Check existing content when restricting a project
+          git cherry-pick 73f8d19b0cc02681dce086b6cdf146c80c6625a9  # incusd/project: Treat boot.autostart.delay as a low-level option
 
           go build -o "/opt/incus/bin/fuidshift" github.com/lxc/incus/v7/cmd/fuidshift
           go build -o "/opt/incus/bin/incus" github.com/lxc/incus/v7/cmd/incus
